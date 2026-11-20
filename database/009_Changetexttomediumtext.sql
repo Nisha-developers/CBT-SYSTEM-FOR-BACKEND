@@ -1,0 +1,2 @@
+ALTER TABLE theory_questions
+MODIFY COLUMN question MEDIUMTEXT NOT NULL;

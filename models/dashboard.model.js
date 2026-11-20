@@ -12,11 +12,10 @@ async function subjectCount() {
   return Number(row.total);
 }
 
-async function classArmsWithClass() {
+async function classes() {
   const [rows] = await pool.query(
-    `SELECT ca.class_arm_id, c.class_id, c.class_name FROM class_arm ca
-       JOIN class c ON c.class_id = ca.class_id ORDER BY c.class_id, ca.class_arm_id`);
+    `SELECT class_id, class_name FROM class ORDER BY class_id`);
   return rows;
 }
 
-module.exports = { studentCounts, subjectCount, classArmsWithClass };
+module.exports = { studentCounts, subjectCount, classes };

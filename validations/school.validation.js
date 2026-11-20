@@ -18,7 +18,8 @@ const classArm = strict({ class_name: label('Class name'), arm_name: label('Arm 
 
 const subject = strict({
   subject_name: label('Subject name', 80),
-  class_arms: z.array(z.string().max(100)).min(1, 'Pick at least one class for each subject').max(200),
+  classArms: z.array(z.string().max(100)).min(1, 'Pick at least one class arm for each subject')
+    .max(400).refine(unique, 'Duplicate class arms for a subject'),
 });
 
 const lists = {
@@ -29,7 +30,7 @@ const lists = {
   optionalSubjects: z.array(subject).max(100),
 };
 
-// Every referenced class/arm/class-arm must exist, and no subject may be both compulsory and optional in one arm.
+// Every referenced arm must exist, and a subject cannot be both compulsory and optional in one arm.
 function crossCheck(d, ctx, { requireRefs }) {
   const issue = (message) => ctx.addIssue({ code: 'custom', message });
   for (const k of ['classes', 'arms']) if (d[k] && !unique(d[k])) issue(`Duplicate entries in ${k}`);
@@ -40,14 +41,17 @@ function crossCheck(d, ctx, { requireRefs }) {
       if (d.classes && !d.classes.includes(c.class_name)) issue(`Unknown class "${c.class_name}"`);
       if (d.arms && !d.arms.includes(c.arm_name)) issue(`Unknown arm "${c.arm_name}"`);
     });
+    const classArmNames = new Set((d.classArms || []).map((c) => c.full_class_name));
     [...(d.subjects || []), ...(d.optionalSubjects || [])].forEach((s) =>
-      s.class_arms.forEach((ca) => { if (!full.has(ca)) issue(`Unknown class arm "${ca}"`); }));
+      s.classArms.forEach((name) => {
+        if (d.classArms && !classArmNames.has(name)) issue(`Unknown class arm "${name}"`);
+      }));
   }
   const names = (list) => (list || []).map((s) => s.subject_name);
   if (!unique(names(d.subjects)) || !unique(names(d.optionalSubjects))) issue('Duplicate subject names');
-  const compulsory = new Map((d.subjects || []).map((s) => [s.subject_name, new Set(s.class_arms)]));
+  const compulsory = new Map((d.subjects || []).map((s) => [s.subject_name, new Set(s.classArms)]));
   (d.optionalSubjects || []).forEach((o) => {
-    const clash = o.class_arms.find((ca) => compulsory.get(o.subject_name)?.has(ca));
+    const clash = o.classArms.find((name) => compulsory.get(o.subject_name)?.has(name));
     if (clash) issue(`"${o.subject_name}" cannot be both compulsory and optional in ${clash}`);
   });
 }

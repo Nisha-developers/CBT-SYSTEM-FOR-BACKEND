@@ -36,10 +36,16 @@ async function revokeAllForSubject(subjectType, subjectId, exceptFamilyId, conn)
       WHERE subject_type = ? AND subject_id = ? AND revoked_at IS NULL AND family_id <> ?`,
     [subjectType, subjectId, exceptFamilyId || '']);
 }
+// Is this login session (token family) still alive? Lets a revoked session die immediately.
+async function isFamilyActive(familyId) {
+  const [rows] = await pool.execute(
+    'SELECT 1 AS ok FROM refresh_tokens WHERE family_id = ? AND revoked_at IS NULL AND expires_at > NOW() LIMIT 1', [familyId]);
+  return rows.length > 0;
+}
 
 async function deleteExpired() {
   const [r] = await pool.execute('DELETE FROM refresh_tokens WHERE expires_at < NOW() OR revoked_at < (NOW() - INTERVAL 1 DAY)');
   return r.affectedRows;
 }
 
-module.exports = { insert, findByHash, revoke, revokeFamily, revokeAllForSubject, deleteExpired };
+module.exports = { insert, findByHash, revoke, revokeFamily, revokeAllForSubject, deleteExpired, isFamilyActive };

@@ -209,7 +209,7 @@ CREATE TABLE IF NOT EXISTS theory_questions (
 
 -- ============================================================
 -- 8. EXAM CONFIGURATION
---    mark = total mark the exam is scored out of
+--    OBJ and THEORY score maximum = percentage_marks
 -- ============================================================
 CREATE TABLE IF NOT EXISTS exam_config_obj (
   exam_config_id     INT AUTO_INCREMENT PRIMARY KEY,
@@ -218,27 +218,24 @@ CREATE TABLE IF NOT EXISTS exam_config_obj (
   instructions       TEXT NULL,
   total_question_set INT NOT NULL,             -- questions the teacher must upload
   question_display   INT NOT NULL,             -- questions each student receives
-  mark_per_question  DECIMAL(6,2) NOT NULL,
+  percentage_marks   DECIMAL(6,2) NOT NULL,
   passage            BOOLEAN NOT NULL DEFAULT FALSE,
   true_or_false      BOOLEAN NOT NULL DEFAULT FALSE,
   open_exam          BOOLEAN NOT NULL DEFAULT FALSE,
   duration           INT NOT NULL,             -- minutes
   time_of_exam       TIME NOT NULL,
   date_of_exam       DATE NOT NULL,
-  mark               DECIMAL(6,2) NOT NULL,
-  pass_mark          DECIMAL(6,2) NOT NULL,
   subject_kind       ENUM('compulsory','optional') NOT NULL DEFAULT 'compulsory',
   subject_id         INT NOT NULL,          -- subjects.id or optional_subjects.id (see subject_kind)
-  class_arm_id       INT NOT NULL,
+  class_id           INT NOT NULL,
   term_id            INT NOT NULL,
   created_by         INT NULL,
   created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT uq_exam_config_obj UNIQUE (subject_kind, subject_id, class_arm_id, term_id),
+  CONSTRAINT uq_exam_config_obj UNIQUE (subject_kind, subject_id, class_id, term_id),
   CONSTRAINT chk_total_qs CHECK (total_question_set > 0),
   CONSTRAINT chk_display  CHECK (question_display > 0 AND question_display <= total_question_set),
   CONSTRAINT chk_eco_duration CHECK (duration > 0),
-  CONSTRAINT chk_eco_mark CHECK (mark > 0),
-  CONSTRAINT fk_eco_class_arm FOREIGN KEY (class_arm_id) REFERENCES class_arm(class_arm_id) ON DELETE RESTRICT,
+  CONSTRAINT fk_eco_class FOREIGN KEY (class_id) REFERENCES class(class_id) ON DELETE RESTRICT,
   CONSTRAINT fk_eco_term      FOREIGN KEY (term_id)      REFERENCES terms(id)                ON DELETE RESTRICT,
   CONSTRAINT fk_eco_admin     FOREIGN KEY (created_by)   REFERENCES admin(id)                ON DELETE SET NULL
 );
@@ -248,25 +245,21 @@ CREATE TABLE IF NOT EXISTS exam_config_theory (
   uid                CHAR(36) NOT NULL UNIQUE,   -- public id used by the API (edit/delete)
   title              VARCHAR(255) NOT NULL,
   instructions       TEXT NULL,
-  total_question_set INT NOT NULL,
-  mark_per_question  DECIMAL(6,2) NOT NULL,
+  percentage_marks  DECIMAL(6,2) NOT NULL,
   open_exam          BOOLEAN NOT NULL DEFAULT FALSE,
   duration           INT NOT NULL,
   time_of_exam       TIME NOT NULL,
   date_of_exam       DATE NOT NULL,
-  mark               DECIMAL(6,2) NOT NULL,
-  pass_mark          DECIMAL(6,2) NOT NULL,
   subject_kind       ENUM('compulsory','optional') NOT NULL DEFAULT 'compulsory',
   subject_id         INT NOT NULL,          -- subjects.id or optional_subjects.id (see subject_kind)
-  class_arm_id       INT NOT NULL,
+  class_id           INT NOT NULL,
   term_id            INT NOT NULL,
   created_by         INT NULL,
   created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT uq_exam_config_theory UNIQUE (subject_kind, subject_id, class_arm_id, term_id),
-  CONSTRAINT chk_ect_total    CHECK (total_question_set > 0),
+  CONSTRAINT uq_exam_config_theory UNIQUE (subject_kind, subject_id, class_id, term_id),
   CONSTRAINT chk_ect_duration CHECK (duration > 0),
-  CONSTRAINT chk_ect_mark     CHECK (mark > 0),
-  CONSTRAINT fk_ect_class_arm FOREIGN KEY (class_arm_id) REFERENCES class_arm(class_arm_id) ON DELETE RESTRICT,
+  CONSTRAINT chk_ect_percentage CHECK (percentage_marks BETWEEN 10 AND 90),
+  CONSTRAINT fk_ect_class FOREIGN KEY (class_id) REFERENCES class(class_id) ON DELETE RESTRICT,
   CONSTRAINT fk_ect_term      FOREIGN KEY (term_id)      REFERENCES terms(id)                ON DELETE RESTRICT,
   CONSTRAINT fk_ect_admin     FOREIGN KEY (created_by)   REFERENCES admin(id)                ON DELETE SET NULL
 );
@@ -283,7 +276,6 @@ CREATE TABLE IF NOT EXISTS exam_obj_questions (
 CREATE TABLE IF NOT EXISTS exam_theory_questions (
   exam_config_id INT NOT NULL,
   question_id    INT NOT NULL,
-  marks          DECIMAL(6,2) NOT NULL DEFAULT 0,
   PRIMARY KEY (exam_config_id, question_id),
   CONSTRAINT fk_etq_exam     FOREIGN KEY (exam_config_id) REFERENCES exam_config_theory(exam_config_id) ON DELETE CASCADE,
   CONSTRAINT fk_etq_question FOREIGN KEY (question_id)    REFERENCES theory_questions(id)               ON DELETE CASCADE
@@ -303,10 +295,18 @@ CREATE TABLE IF NOT EXISTS exam_attempts (
   started_at     DATETIME NOT NULL,
   ends_at        DATETIME NOT NULL,
   submitted_at   DATETIME NULL,
-  status         ENUM('in_progress','submitted') NOT NULL DEFAULT 'in_progress',
+    status         ENUM('in_progress','submitted') NOT NULL DEFAULT 'in_progress',
+  -- EXAM MODE: a student stays locked to their exam until released_at is set.
+  --   in_progress                     → taking the exam
+  --   submitted, released_at IS NULL  → submitted, waiting for the admin to press OK
+  --   released_at IS NOT NULL         → admin pressed OK, exam mode is off
+  released_at    DATETIME NULL,
+  released_by    INT NULL,
   CONSTRAINT uq_attempt UNIQUE (student_id, exam_type, exam_config_id),
-  CONSTRAINT fk_attempt_student FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
+  CONSTRAINT fk_attempt_student  FOREIGN KEY (student_id)  REFERENCES students(id) ON DELETE CASCADE,
+  CONSTRAINT fk_attempt_released FOREIGN KEY (released_by) REFERENCES admin(id)    ON DELETE SET NULL
 );
+CREATE INDEX idx_attempt_unreleased ON exam_attempts(student_id, released_at);
 
 -- the (randomised) subset + order of questions this student received
 CREATE TABLE IF NOT EXISTS attempt_questions (
@@ -358,15 +358,15 @@ CREATE TABLE IF NOT EXISTS results_theory (
 );
 
 -- "Result exists" is not the same as "result is visible":
--- students only see a term's results once the admin releases them for their class arm.
+-- students only see a term's results once the admin releases them for their class.
 CREATE TABLE IF NOT EXISTS result_releases (
   id           INT AUTO_INCREMENT PRIMARY KEY,
-  class_arm_id INT NOT NULL,
+  class_id     INT NOT NULL,
   term_id      INT NOT NULL,
   released_by  INT NULL,
   released_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT uq_release UNIQUE (class_arm_id, term_id),
-  CONSTRAINT fk_rr_class_arm FOREIGN KEY (class_arm_id) REFERENCES class_arm(class_arm_id) ON DELETE CASCADE,
+  CONSTRAINT uq_release UNIQUE (class_id, term_id),
+  CONSTRAINT fk_rr_class FOREIGN KEY (class_id) REFERENCES class(class_id) ON DELETE CASCADE,
   CONSTRAINT fk_rr_term      FOREIGN KEY (term_id)      REFERENCES terms(id)               ON DELETE CASCADE,
   CONSTRAINT fk_rr_admin     FOREIGN KEY (released_by)  REFERENCES admin(id)               ON DELETE SET NULL
 );
@@ -426,7 +426,7 @@ DELIMITER $$
 CREATE TRIGGER trg_check_obj_score_insert BEFORE INSERT ON results_obj FOR EACH ROW
 BEGIN
   DECLARE max_mark DECIMAL(6,2);
-  SELECT mark INTO max_mark FROM exam_config_obj WHERE exam_config_id = NEW.exam_config_id;
+  SELECT percentage_marks INTO max_mark FROM exam_config_obj WHERE exam_config_id = NEW.exam_config_id;
   IF NEW.score > max_mark THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Score exceeds exam maximum mark';
   END IF;
@@ -435,7 +435,7 @@ END$$
 CREATE TRIGGER trg_check_obj_score_update BEFORE UPDATE ON results_obj FOR EACH ROW
 BEGIN
   DECLARE max_mark DECIMAL(6,2);
-  SELECT mark INTO max_mark FROM exam_config_obj WHERE exam_config_id = NEW.exam_config_id;
+  SELECT percentage_marks INTO max_mark FROM exam_config_obj WHERE exam_config_id = NEW.exam_config_id;
   IF NEW.score > max_mark THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Score exceeds exam maximum mark';
   END IF;
@@ -444,7 +444,7 @@ END$$
 CREATE TRIGGER trg_check_theory_score_insert BEFORE INSERT ON results_theory FOR EACH ROW
 BEGIN
   DECLARE max_mark DECIMAL(6,2);
-  SELECT mark INTO max_mark FROM exam_config_theory WHERE exam_config_id = NEW.exam_config_id;
+  SELECT percentage_marks INTO max_mark FROM exam_config_theory WHERE exam_config_id = NEW.exam_config_id;
   IF NEW.score > max_mark THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Score exceeds exam maximum mark';
   END IF;
@@ -453,10 +453,30 @@ END$$
 CREATE TRIGGER trg_check_theory_score_update BEFORE UPDATE ON results_theory FOR EACH ROW
 BEGIN
   DECLARE max_mark DECIMAL(6,2);
-  SELECT mark INTO max_mark FROM exam_config_theory WHERE exam_config_id = NEW.exam_config_id;
+  SELECT percentage_marks INTO max_mark FROM exam_config_theory WHERE exam_config_id = NEW.exam_config_id;
   IF NEW.score > max_mark THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Score exceeds exam maximum mark';
   END IF;
 END$$
 
 DELIMITER ;
+
+-- already applied
+CREATE TABLE IF NOT EXISTS password_resets (
+  id            INT AUTO_INCREMENT PRIMARY KEY,
+  token_hash    CHAR(64)     NOT NULL UNIQUE,
+  subject_type  ENUM('admin','student') NOT NULL,
+  subject_id    INT          NOT NULL,
+  expires_at    DATETIME     NOT NULL,
+  used_at       DATETIME     NULL,
+  revoked_at    DATETIME     NULL,
+  attempts      TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  requested_ip  VARCHAR(45)  NULL,
+  user_agent    VARCHAR(255) NULL,
+  created_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT chk_pr_expiry   CHECK (expires_at > created_at),
+  CONSTRAINT chk_pr_attempts CHECK (attempts <= 10),
+  INDEX idx_pr_subject (subject_type, subject_id),
+  INDEX idx_pr_expires (expires_at),
+  INDEX idx_pr_used    (used_at)
+);

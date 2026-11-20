@@ -55,6 +55,11 @@ async function update(id, { fullName, email, role, status, passwordHash }, conn)
   await db(conn).execute(`UPDATE admin SET ${sets.join(', ')} WHERE id = ?`, [...params, id]);
 }
 
+// models/admin.model.js
+async function updatePassword(id, passwordHash, conn) {
+  await db(conn).execute('UPDATE admin SET password_hash = ? WHERE id = ?', [passwordHash, id]);
+}
+
 async function remove(id, conn) {
   await db(conn).execute('DELETE FROM admin WHERE id = ?', [id]);
 }
@@ -69,7 +74,8 @@ async function countOtherActiveSuperAdmins(id, conn) {
   return rows[0].c;
 }
 
+
 module.exports = {
-  findAll, findByUid, findAuthById, findAuthByUid, findForLogin, exists, usernameTaken,
-  insert, update, remove, touchLastLogin, countOtherActiveSuperAdmins,
+  findAll, findByUid, findAuthById, findAuthByUid, findForLogin, exists, usernameTaken, updatePassword,
+  insert, update, remove, touchLastLogin, countOtherActiveSuperAdmins
 };

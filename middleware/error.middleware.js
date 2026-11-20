@@ -9,8 +9,10 @@ const errorHandler = (err, req, res, next) => {
   const send = (status, message, extra = {}) => res.status(status).json({ success: false, message, ...extra });
 
   if (err instanceof HttpError) {
-    return send(err.statusCode, err.message, err.details?.code ? { code: err.details.code } : err.details ? { errors: err.details } : {});
+   return send(err.statusCode, err.message, err.details?.code ? err.details : err.details ? { errors: err.details } : {});
   }
+
+ 
   // MySQL
   if (err.code === 'ER_DUP_ENTRY') return send(409, 'That record already exists.');
   if (err.code === 'ER_ROW_IS_REFERENCED_2') return send(409, 'This record is still in use by other data and cannot be removed.');

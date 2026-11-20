@@ -129,41 +129,115 @@ function parseTheory(text) {
 // 3. Optional AI refinement (set ANTHROPIC_API_KEY). Always falls back
 //    to the rule-based parser, and the teacher reviews everything anyway.
 // ------------------------------------------------------------------
-async function aiExtract(text, type, trueOrFalse) {
-  const key = env.ANTHROPIC_API_KEY;
-  if (!key) return null;
-  const shape = type === 'OBJ'
-    ? `[{"text": "...", "options": {"A": "...", "B": "...", "C": "...", "D": "..."}, "correctOption": "A"}]`
-    : `[{"text": "..."}]`;
-  const prompt = `Extract every exam question from the document below.
+// ------------------------------------------------------------------
+// 3. AI extraction (OpenRouter → free DeepSeek models).
+//    Set OPENROUTER_API_KEY. Always falls back to the rule-based parser,
+//    and the teacher reviews everything before it is saved.
+// ------------------------------------------------------------------
+const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
+
+function buildPrompt(text, type, trueOrFalse) {
+  if (type === 'OBJ') {
+    return `You extract multiple-choice exam questions from a document.
 Return ONLY a JSON array (no prose, no code fences) in exactly this shape:
-${shape}
-Rules: keep the original wording; ${type === 'OBJ'
-    ? `${trueOrFalse ? 'these are True/False questions: use options A (True) and B (False) only; ' : ''}if the correct answer is not stated, use an empty string for correctOption; never guess.`
-    : 'one entry per question, including any sub-parts in the same entry.'}
+[{"text": "...", "options": {"A": "...", "B": "...", "C": "...", "D": "..."}, "correctOption": "A"}]
+Rules:
+- One entry per numbered question, in document order. Keep the original wording; do not rewrite or fix it.
+- ${trueOrFalse ? 'These are True/False questions: use options A (True) and B (False) only, leave C and D empty.' : 'Use options A to D exactly as written in the document.'}
+- correctOption is the single letter A-D. Take it from "Answer:" lines under a question, or from an answer key / marking scheme (for example "1. C  2. B") anywhere in the document.
+- If the correct answer is not stated anywhere, use "" for correctOption. Never guess.
+- Ignore headings, instructions, page numbers and the answer key itself (they are not questions).
 
 DOCUMENT:
-${text.slice(0, 60000)}`;
+${text}`;
+  }
+  return `You extract theory (essay-style) exam questions from a document.
+Return ONLY a JSON array (no prose, no code fences) in exactly this shape:
+[{"text": "..."}]
+Rules:
+- One entry per MAIN numbered question (1, 2, 3 ...), in document order.
+- A main question can have child parts, for example (a), (b), (c) or i, ii, iii, up to about 8 parts.
+  Keep ALL of its child parts inside the SAME entry's "text": the main question first, then each part on its own line (use \\n), exactly as written.
+- Never turn a child part into its own entry.
+- Keep the original wording and any marks shown, e.g. "(5 marks)". Do not answer the questions.
+- Ignore headings, general instructions and page numbers.
+
+DOCUMENT:
+${text}`;
+}
+
+// Models sometimes wrap JSON in <think> blocks or code fences, or get cut off mid-answer.
+function parseModelJson(content) {
+  const raw = String(content || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/```(?:json)?/gi, '')
+    .trim();
+  const start = raw.indexOf('[');
+  if (start === -1) return null;
+  const body = raw.slice(start);
+
   try {
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
+    return JSON.parse(body.slice(0, body.lastIndexOf(']') + 1));
+  } catch { /* maybe truncated — keep going */ }
+
+  // Truncated output: drop the unfinished last item and close the array.
+  const re = /\}\s*,\s*\{/g;
+  let last = -1;
+  let m;
+  while ((m = re.exec(body))) last = m.index;
+  if (last === -1) return null;
+  try {
+    return JSON.parse(`${body.slice(0, last + 1)}]`);
+  } catch {
+    return null;
+  }
+}
+
+async function callOpenRouter(model, prompt) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120000);
+  try {
+    const res = await fetch(OPENROUTER_URL, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': env.APP_URL,
+        'X-Title': 'CBT System',
+      },
       body: JSON.stringify({
-        model: env.ANTHROPIC_MODEL,
-        max_tokens: 8000,
+        model,
+        temperature: 0,
+        max_tokens: 12000,
         messages: [{ role: 'user', content: prompt }],
       }),
     });
-    if (!res.ok) throw new Error(`AI request failed (${res.status})`);
+    if (!res.ok) throw new Error(`OpenRouter ${model} failed (${res.status})`);
     const data = await res.json();
-    const raw = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('').trim()
-      .replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
-    const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr : null;
-  } catch (err) {
-    console.warn('AI extraction unavailable, using rule-based parser:', err.message);
-    return null;
+    return data.choices?.[0]?.message?.content || '';
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+async function aiExtract(text, type, trueOrFalse) {
+  if (!env.OPENROUTER_API_KEY) return null;
+  const prompt = buildPrompt(text.slice(0, 60000), type, trueOrFalse);
+
+  for (const model of env.OPENROUTER_MODELS) {
+    try {
+      const arr = parseModelJson(await callOpenRouter(model, prompt));
+      const valid = Array.isArray(arr)
+        ? arr.filter((q) => q && typeof q === 'object' && String(q.text || '').trim())
+        : [];
+      if (valid.length) return valid;
+      console.warn(`AI extraction: ${model} returned nothing usable, trying next model.`);
+    } catch (err) {
+      console.warn(`AI extraction: ${err.message}`);
+    }
+  }
+  return null; // → rule-based parser takes over
 }
 
 // ------------------------------------------------------------------

@@ -1,15 +1,17 @@
 const attemptModel = require('../models/attempt.model');
 const examModel = require('../models/exam.model');
+const schoolModel = require('../models/school.model');
 const studentModel = require('../models/student.model');
 const examService = require('./exam.service');
 const termService = require('./term.service');
 const activityService = require('./activity.service');
+const examModeService = require('./examMode.service');
+const { finalise, timeIsUp } = require('./attemptClose.service');
 const TYPES = require('../constants/examTypes');
-const { ANSWER_GRACE_MS } = require('../constants');
 const { newUid } = require('../utils/uid');
 const { forbidden, notFound, conflict, badRequest, unprocessable } = require('../utils/errors');
 const { withTransaction } = require('../utils/transaction');
-const { fmtDate, hhmm, round2 } = require('../utils/datetime');
+const { fmtDate, hhmm } = require('../utils/datetime');
 
 const shuffle = (arr) => {
   const a = [...arr];
@@ -20,8 +22,18 @@ const shuffle = (arr) => {
   return a;
 };
 
-const remainingSeconds = (attempt) => Math.max(0, Math.floor((new Date(attempt.ends_at).getTime() - Date.now()) / 1000));
-const timeIsUp = (attempt) => new Date(attempt.ends_at).getTime() + ANSWER_GRACE_MS < Date.now();
+const remainingSeconds = (attempt) => {
+  if (attempt.timer_state === 'paused') {
+    return Math.max(0, Number(attempt.remaining_seconds ?? 0));
+  }
+
+  return Math.max(
+    0,
+    Math.floor(
+      (new Date(attempt.ends_at).getTime() - Date.now()) / 1000
+    )
+  );
+};
 
 async function loadStudent(id) {
   const s = await studentModel.findById(id);
@@ -29,15 +41,16 @@ async function loadStudent(id) {
   return s;
 }
 
-// ---------- the student's exam list (their class arm, current term) ----------
+// ---------- the student's exam list (their class, current term) ----------
 async function available(user) {
+  const student = await loadStudent(user.id);
   const term = await termService.getCurrentTerm();
   const optional = new Set(await studentModel.enrolledOptionalUids(user.id));
-console.log(optional);
+
   const out = [];
   for (const t of [TYPES.OBJ, TYPES.THEORY]) {
     const [rows, attempts] = await Promise.all([
-      examModel.listConfigsForClassArm(t, user.classArmId, term.id),
+      examModel.listConfigsForClass(t, student.class_id, student.class_arm_id, term.id),
       attemptModel.statusesFor(user.id, t.type),
     ]);
     const attemptOf = Object.fromEntries(attempts.map((a) => [a.exam_config_id, a.status]));
@@ -47,8 +60,9 @@ console.log(optional);
       if (exam.status === 'Draft') continue;                       // not ready — hidden from students
       out.push({
         id: exam.id, title: exam.title, type: exam.type, typeLabel: exam.type === 'OBJ' ? 'Objectives' : 'Theory',
-        subject: exam.subject, class: exam.class, arm: exam.arm, status: exam.status,
-        durationMinutes: exam.durationMinutes, totalQuestions: exam.questionsToDisplay,
+        subject: exam.subject, class: exam.class, status: exam.status,
+        durationMinutes: exam.durationMinutes,
+        ...(exam.type === 'OBJ' ? { totalQuestions: exam.questionsToDisplay } : {}),
         date: exam.date, time: exam.time, startsAt: exam.startsAt, attemptStatus: attemptOf[row.exam_config_id] || 'none',
       });
     }
@@ -56,17 +70,7 @@ console.log(optional);
   return out;
 }
 
-// ---------- marking + closing an attempt ----------
-async function finalise(conn, attempt, row) {
-  if (attempt.status === 'submitted') return;
-  if (attempt.exam_type === 'OBJ') {
-    const correct = await attemptModel.countCorrect(attempt.id, conn);
-    const score = Math.min(Number(row.mark), round2(correct * Number(row.mark_per_question)));
-    await attemptModel.upsertObjResult(attempt.student_id, attempt.exam_config_id, score, conn);
-  }
-  await attemptModel.markSubmitted(attempt.id, conn);
-}
-
+// ---------- closing an attempt (marking lives in attemptClose.service) ----------
 async function autoSubmit(attempt, row) {
   await withTransaction((conn) => finalise(conn, attempt, row));
   throw conflict('Your time for this exam has ended and it was submitted automatically.');
@@ -84,38 +88,55 @@ async function submit(attemptUid, user) {
     const student = await loadStudent(user.id);
     await activityService.log({
       type: 'result', activity: `${student.first_name} ${student.last_name} submitted "${row.title}"`,
-      description: `${row.subject_name} · ${row.full_class_name}`, conn,
+      description: `${row.subject_name} · ${row.class_name}`, conn,
     });
     return { submitted: true };
-  });
+  }).then(async (out) => ({ ...out, examMode: await examModeService.getState(user.id) }));
 }
 
 // ---------- start / resume ----------
 async function attemptPayload(attempt, student) {
-  const [answers, uids] = await Promise.all([attemptModel.answersOf(attempt.id), attemptModel.questionUidMap(attempt.id, attempt.exam_type)]);
-  const uidOf = Object.fromEntries(uids.map((r) => [r.question_id, r.uid]));
-  return {
+  const payload = {
     id: attempt.uid,
     studentId: student.student_id,
     studentName: `${student.first_name} ${student.last_name}`,
     startedAt: attempt.started_at,
     endsAt: attempt.ends_at,
     remainingSeconds: remainingSeconds(attempt),
-    answers: Object.fromEntries(answers.map((a) => [uidOf[a.question_id], a.answer])),
   };
+  if (attempt.exam_type === 'OBJ') {
+    const [answers, uids] = await Promise.all([attemptModel.answersOf(attempt.id), attemptModel.questionUidMap(attempt.id, attempt.exam_type)]);
+    const uidOf = Object.fromEntries(uids.map((r) => [r.question_id, r.uid]));
+    payload.answers = Object.fromEntries(answers.map((a) => [uidOf[a.question_id], a.answer]));
+  }
+  return payload;
 }
 
-async function start(rawExamId, { studentId }, user) {
+async function start(
+  rawExamId,
+  { studentId },
+  user,
+  { examSessionFamilyId } = {}
+) {
   const student = await loadStudent(user.id);
   if (studentId.toLowerCase() !== student.student_id.toLowerCase()) throw badRequest('That Student ID does not match your account.');
 
   const { t, row } = await examService.loadRow(rawExamId);
-  if (row.class_arm_id !== student.class_arm_id) throw forbidden('This exam is not for your class.');
+  if (row.class_id !== student.class_id) throw forbidden('This exam is not for your class.');
+  if (!(await schoolModel.isSubjectOfferedToArm(row.subject_kind, row.subject_id, student.class_arm_id))) {
+    throw forbidden('This subject is not offered in your class arm.');
+  }
   if (row.subject_kind === 'optional' && !(await studentModel.enrolledOptionalUids(student.id)).includes(row.subject_uid)) {
     throw forbidden('You are not registered for this subject.');
   }
+  // One exam at a time: a student still in exam mode for another exam can't start this one.
+  const mode = await examModeService.getState(student.id);
+  if (mode.active && mode.examId.toLowerCase() !== rawExamId.toLowerCase()) {
+    throw conflict(`You are still in exam mode for "${mode.examTitle}". Finish it first.`);
+  }
 
   let attempt = await attemptModel.find(student.id, t.type, row.exam_config_id);
+  
   if (attempt?.status === 'submitted') throw conflict('You have already submitted this exam.');
 
   if (!attempt) {
@@ -128,7 +149,7 @@ async function start(rawExamId, { studentId }, user) {
       await withTransaction(async (conn) => {
         const now = new Date();
         const attemptId = await attemptModel.insert({
-          uid: newUid(), studentId: student.id, type: t.type, cfgId: row.exam_config_id,
+          uid: newUid(), studentId: student.id,examSessionFamilyId, type: t.type, cfgId: row.exam_config_id,
           startedAt: now, endsAt: new Date(now.getTime() + row.duration * 60000),
         }, conn);
         let ids = await examModel.questionIdsOf(t, row.exam_config_id, conn);
@@ -136,27 +157,83 @@ async function start(rawExamId, { studentId }, user) {
         await attemptModel.insertQuestions(attemptId, ids, conn);
         await activityService.log({
           type: 'exam', activity: `${student.first_name} ${student.last_name} started "${row.title}"`,
-          description: `${row.subject_name} · ${row.full_class_name}`, conn,
+          description: `${row.subject_name} · ${row.class_name}`, conn,
         });
       });
     } catch (err) {
       if (err.code !== 'ER_DUP_ENTRY') throw err;      // double click → fall through and resume
     }
+       attempt = await attemptModel.find(student.id, t.type, row.exam_config_id);
+  }
+  // Resuming on another computer: the operator session that is now running this
+  // exam takes the attempt over. The old computer's token stops working.
+  if (examSessionFamilyId && attempt.exam_session_family_id !== examSessionFamilyId) {
+    await attemptModel.setExamSessionFamily(attempt.id, examSessionFamilyId);
+    await attemptModel.updateHeartbeat(attempt.id);   // keep the 45s sweep from pausing it mid-handover
     attempt = await attemptModel.find(student.id, t.type, row.exam_config_id);
   }
+ 
+// Resume an existing paused attempt without creating a new one.
+let expiredWhilePaused = false;
+
+if (attempt.timer_state === 'paused') {
+
+  await withTransaction(async (conn) => {
+    // Lock the attempt so two requests cannot resume it simultaneously.
+    const fresh = await attemptModel.findByIdForUpdate(attempt.id, conn);
+
+    if (!fresh) throw notFound('Attempt not found');
+
+    if (fresh.status === 'submitted') {
+      throw conflict('You have already submitted this exam.');
+    }
+
+    if (fresh.timer_state === 'paused') {
+      const seconds = Math.max(
+        0,
+        Number(fresh.remaining_seconds ?? 0)
+      );
+
+      if (seconds === 0) {
+        await finalise(conn, fresh, row);
+        expiredWhilePaused = true;
+        return;
+      }
+
+      const newEndsAt = new Date(Date.now() + seconds * 1000);
+
+      await attemptModel.resumeTimer(fresh.id, newEndsAt, conn);
+    }
+
+    // Retrieve the latest values, including the new ends_at.
+    attempt = await attemptModel.findByUidForStudent(
+      fresh.uid,
+      student.id,
+      conn
+    );
+  });
+
+  if (expiredWhilePaused) {
+    throw conflict('Your time for this exam has ended and it was submitted automatically.');
+  }
+}
 
   if (timeIsUp(attempt)) await autoSubmit(attempt, row);
-  return { attempt: await attemptPayload(attempt, student) };
+  return { attempt: await attemptPayload(attempt, student), examMode: await examModeService.getState(student.id) };
 }
 
 // ---------- the paper (never contains correct answers) ----------
 async function paper(rawExamId, user) {
   const student = await loadStudent(user.id);
   const { t, row } = await examService.loadRow(rawExamId);
-  if (row.class_arm_id !== student.class_arm_id) throw forbidden('This exam is not for your class.');
+  if (row.class_id !== student.class_id) throw forbidden('This exam is not for your class.');
+  if (!(await schoolModel.isSubjectOfferedToArm(row.subject_kind, row.subject_id, student.class_arm_id))) {
+    throw forbidden('This subject is not offered in your class arm.');
+  }
 
   const attempt = await attemptModel.find(student.id, t.type, row.exam_config_id);
   if (!attempt) throw forbidden('Please start the exam from the instructions page first.');
+  
   if (attempt.status === 'submitted') throw conflict('You have already submitted this exam.');
   if (timeIsUp(attempt)) await autoSubmit(attempt, row);
 
@@ -169,7 +246,7 @@ async function paper(rawExamId, user) {
       return { id: q.uid, text: q.question, passage: q.passage, options };
     });
   } else {
-    questions = (await attemptModel.theoryPaper(attempt.id, row.exam_config_id)).map((q) => ({ id: q.uid, text: q.question, marks: q.marks }));
+    questions = (await attemptModel.theoryPaper(attempt.id, row.exam_config_id)).map((q) => ({ id: q.uid, text: q.question }));
   }
 
   return {
@@ -187,17 +264,14 @@ async function saveAnswer(attemptUid, { questionId, answer }, user) {
   const attempt = await attemptModel.findByUidForStudent(attemptUid, user.id);
   if (!attempt) throw notFound('Attempt not found');
   if (attempt.status === 'submitted') throw conflict('This exam has already been submitted.');
+  if (attempt.exam_type === 'THEORY') throw unprocessable('Theory answers are written in the booklet, not entered in the system.');
   if (timeIsUp(attempt)) throw conflict('Time is up for this exam.');
 
-  const table = attempt.exam_type === 'OBJ' ? 'obj_questions' : 'theory_questions';
-  const qId = await attemptModel.findQuestionInAttempt(table, attempt.id, questionId);
+  const qId = await attemptModel.findQuestionInAttempt('obj_questions', attempt.id, questionId);
   if (!qId) throw notFound('That question is not part of your exam.');
 
-  let value = answer;
-  if (attempt.exam_type === 'OBJ') {
-    value = answer.trim().toUpperCase();
-    if (value && !['A', 'B', 'C', 'D'].includes(value)) throw unprocessable('Answer must be A, B, C or D');
-  }
+  const value = answer.trim().toUpperCase();
+  if (value && !['A', 'B', 'C', 'D'].includes(value)) throw unprocessable('Answer must be A, B, C or D');
   if (!value.trim()) await attemptModel.deleteAnswer(attempt.id, qId);
   else await attemptModel.upsertAnswer(attempt.id, qId, value);
   return { saved: true, remainingSeconds: remainingSeconds(attempt) };

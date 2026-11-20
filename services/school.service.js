@@ -41,7 +41,7 @@ async function createSetup(payload) {
     for (const [kind, list] of [['compulsory', payload.subjects], ['optional', payload.optionalSubjects]]) {
       for (const subject of list) {
         const subjectId = await M.insertSubject(kind, subject.subject_name, conn);
-        for (const full of subject.class_arms) await M.linkSubject(kind, subjectId, classArmIds[full], conn);
+        for (const name of subject.classArms) await M.linkSubject(kind, subjectId, classArmIds[name], conn);
       }
     }
 
@@ -63,12 +63,12 @@ async function getSetup() {
     M.countStudentsByClass(), M.countStudentsByClassArm(), termService.getCurrentTerm(),
   ]);
 
-  const caUid = Object.fromEntries(classArms.map((c) => [c.class_arm_id, c.uid]));
+  const classArmUid = Object.fromEntries(classArms.map((ca) => [ca.class_arm_id, ca.uid]));
   const classCount = Object.fromEntries(perClass.map((r) => [r.class_id, r.c]));
   const armCount = Object.fromEntries(perArm.map((r) => [r.class_arm_id, r.c]));
   const withLinks = (list, links) => list.map((s) => ({
     id: s.uid, name: s.subject_name,
-    classArmIds: links.filter((l) => l.subject_id === s.id).map((l) => caUid[l.class_arm_id]).filter(Boolean),
+    classArmIds: links.filter((l) => l.subject_id === s.id).map((l) => classArmUid[l.class_arm_id]).filter(Boolean),
   }));
 
   return {
@@ -129,9 +129,9 @@ async function updateSetup(payload, actor) {
         let id;
         if (found) { id = found.id; await M.clearSubjectLinks(kind, id, conn); changes.push(`updated ${label} "${subject.subject_name}"`); }
         else { id = await M.insertSubject(kind, subject.subject_name, conn); changes.push(`added ${label} "${subject.subject_name}"`); }
-        for (const full of subject.class_arms) {
-          if (!classArmIds[full]) throw unprocessable(`Unknown class arm "${full}"`);
-          await M.linkSubject(kind, id, classArmIds[full], conn);
+        for (const name of subject.classArms) {
+          if (!classArmIds[name]) throw unprocessable(`Unknown class arm "${name}"`);
+          await M.linkSubject(kind, id, classArmIds[name], conn);
         }
       }
     }
@@ -172,15 +172,9 @@ async function deleteClassArm(uid, actor) {
   return withTransaction(async (conn) => {
     const ca = await M.findClassArmByUid(uid, conn);
     if (!ca) throw notFound('Class arm not found');
-    const [students, obj, theory] = await Promise.all([
-      M.countStudentsInClassArm(ca.class_arm_id, conn),
-      M.countExamConfigsInClassArm('exam_config_obj', ca.class_arm_id, conn),
-      M.countExamConfigsInClassArm('exam_config_theory', ca.class_arm_id, conn),
-    ]);
+    const students = await M.countStudentsInClassArm(ca.class_arm_id, conn);
     const parts = [];
     if (students) parts.push(`${students} student(s)`);
-    if (obj) parts.push(`${obj} objective exam config(s)`);
-    if (theory) parts.push(`${theory} theory exam config(s)`);
     if (parts.length) throw blockedBy('class arm', ca.full_class_name, parts);
     await M.deleteClassArm(ca.class_arm_id, conn);
     await logSchool(conn, actor, `Deleted class arm "${ca.full_class_name}"`);

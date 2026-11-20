@@ -3,9 +3,8 @@ const { examId } = require('./exam.validation');
 
 const termPick = { session: sessionName.optional(), term: termName.optional() };
 
-const view = strict({ classArmId: uid.optional(), class: label('Class').optional(), arm: label('Arm', 20).optional(), ...termPick });
+const view = strict({ classId: uid.optional(), class: label('Class').optional(), ...termPick });
 const theorySheet = strict({ examId });
-const theoryAnswers = strict({ examId, studentId: uid });
 
 const recordTheory = strict({
   examId,
@@ -14,7 +13,7 @@ const recordTheory = strict({
   remarks: paragraph('Remarks', 2000).optional().default(''),
 });
 
-const release = strict({ classArmId: uid, ...termPick, release: z.boolean().default(true) });
+const release = strict({ classId: uid, ...termPick, release: z.boolean().default(true) });
 const past = strict({ studentId: uid });
 
 const rating = z.coerce.number().int().min(0).max(5);
@@ -33,4 +32,4 @@ const saveReview = strict({
 
 const getReview = strict({ studentId: uid, ...termPick });
 
-module.exports = { view, theorySheet, theoryAnswers, recordTheory, release, past, saveReview, getReview };
+module.exports = { view, theorySheet, recordTheory, release, past, saveReview, getReview };

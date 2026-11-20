@@ -87,8 +87,13 @@ async function deleteSubject(kind, id, conn) {
   await db(conn).execute(`DELETE FROM ${T(kind).junction} WHERE subject_id = ?`, [id]);
   await db(conn).execute(`DELETE FROM ${T(kind).table} WHERE id = ?`, [id]);
 }
-const isSubjectOffered = async (kind, subjectId, classArmId, conn) => !!(await one(conn,
-  `SELECT 1 AS ok FROM ${T(kind).junction} WHERE subject_id = ? AND class_arm_id = ?`, [subjectId, classArmId]));
+const isSubjectOffered = async (kind, subjectId, classId, conn) => !!(await one(conn,
+  `SELECT 1 AS ok FROM ${T(kind).junction} j
+     JOIN class_arm ca ON ca.class_arm_id = j.class_arm_id
+    WHERE j.subject_id = ? AND ca.class_id = ? LIMIT 1`, [subjectId, classId]));
+const isSubjectOfferedToArm = async (kind, subjectId, classArmId, conn) => !!(await one(conn,
+  `SELECT 1 AS ok FROM ${T(kind).junction} WHERE subject_id = ? AND class_arm_id = ? LIMIT 1`,
+  [subjectId, classArmId]));
 
 // ---------------- RENAME (keeps "SS2 A" names in sync) ----------------
 const SYNC_FULL_NAMES = `UPDATE class_arm ca JOIN class c ON c.class_id = ca.class_id JOIN arm a ON a.arm_id = ca.arm_id
@@ -106,7 +111,6 @@ async function renameArm(id, name, conn) {
 const countClassArmsByClass = (id, conn) => countOf(conn, 'SELECT COUNT(*) AS c FROM class_arm WHERE class_id = ?', [id]);
 const countClassArmsByArm = (id, conn) => countOf(conn, 'SELECT COUNT(*) AS c FROM class_arm WHERE arm_id = ?', [id]);
 const countStudentsInClassArm = (id, conn) => countOf(conn, 'SELECT COUNT(*) AS c FROM students WHERE class_arm_id = ?', [id]);
-const countExamConfigsInClassArm = (table, id, conn) => countOf(conn, `SELECT COUNT(*) AS c FROM ${table} WHERE class_arm_id = ?`, [id]);
 const countQuestionsOfSubject = (table, id, kind, conn) =>
   countOf(conn, `SELECT COUNT(*) AS c FROM ${table} WHERE subject_id = ? AND subject_kind = ?`, [id, kind]);
 const countExamConfigsOfSubject = (id, kind, conn) => countOf(conn,
@@ -118,8 +122,6 @@ const countStudentsUsingOptional = (id, conn) => countOf(conn,
 const deleteClass = (id, conn) => db(conn).execute('DELETE FROM class WHERE class_id = ?', [id]);
 const deleteArm = (id, conn) => db(conn).execute('DELETE FROM arm WHERE arm_id = ?', [id]);
 async function deleteClassArm(id, conn) {
-  await db(conn).execute('DELETE FROM subject_class_junction WHERE class_arm_id = ?', [id]);
-  await db(conn).execute('DELETE FROM optional_subject_class_junction WHERE class_arm_id = ?', [id]);
   await db(conn).execute('DELETE FROM class_arm WHERE class_arm_id = ?', [id]);
 }
 
@@ -154,9 +156,9 @@ module.exports = {
   insertClass, insertArm, insertClassArm, findAllClasses, findAllArms, findAllClassArms,
   findClassByName, findArmByName, findClassArmByFullName, findClassByUid, findArmByUid, findClassArmByUid,
   insertSubject, linkSubject, clearSubjectLinks, findAllSubjects, findAllSubjectLinks, findSubjectByName,
-  findSubjectByUid, renameSubject, deleteSubject, isSubjectOffered,
+  findSubjectByUid, renameSubject, deleteSubject,   isSubjectOffered, isSubjectOfferedToArm,
   renameClass, renameArm,
-  countClassArmsByClass, countClassArmsByArm, countStudentsInClassArm, countExamConfigsInClassArm,
+  countClassArmsByClass, countClassArmsByArm, countStudentsInClassArm,
   countQuestionsOfSubject, countExamConfigsOfSubject, countStudentsUsingOptional,
   deleteClass, deleteArm, deleteClassArm, countStudentsByClass, countStudentsByClassArm, truncateEverything,
 };

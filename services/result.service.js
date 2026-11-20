@@ -1,5 +1,6 @@
 const resultModel = require('../models/result.model');
 const studentModel = require('../models/student.model');
+const schoolModel = require('../models/school.model');
 const examService = require('./exam.service');
 const termService = require('./term.service');
 const activityService = require('./activity.service');
@@ -8,21 +9,29 @@ const { PASS_AVERAGE, SIX_SESSIONS, TERM_NAMES } = require('../constants');
 const { badRequest, notFound } = require('../utils/errors');
 const { round1, round2 } = require('../utils/datetime');
 
-// ---------- core: one class arm, one term ----------
+// ---------- core: one class, one term ----------
 // subject total = OBJ + theory;  average = mean of each subject's percentage
-async function termScores(classArmId, termId) {
-  const students = await studentModel.findByClassArm(classArmId);
+async function termScores(classId, termId) {
+  const students = await studentModel.findByClass(classId);
   if (!students.length) return { students: [], subjects: [], totalStudents: 0 };
 
   const enrolled = new Set((await studentModel.enrolledPairs(students.map((s) => s.id))).map((p) => `${p.student_id}:${p.optional_subject_id}`));
+  const [compulsoryLinks, optionalLinks] = await Promise.all([
+    schoolModel.findAllSubjectLinks('compulsory'),
+    schoolModel.findAllSubjectLinks('optional'),
+  ]);
+  const offered = new Set([
+    ...compulsoryLinks.map((link) => `compulsory:${link.subject_id}:${link.class_arm_id}`),
+    ...optionalLinks.map((link) => `optional:${link.subject_id}:${link.class_arm_id}`),
+  ]);
 
   const configs = [];
   const scores = {};
   for (const t of [TYPES.OBJ, TYPES.THEORY]) {
-    const [cfgs, res] = await Promise.all([resultModel.examConfigsFor(t, classArmId, termId), resultModel.scoresFor(t, classArmId, termId)]);
+    const [cfgs, res] = await Promise.all([resultModel.examConfigsFor(t, classId, termId), resultModel.scoresFor(t, classId, termId)]);
     cfgs.forEach((c) => configs.push({
       type: t.type, id: c.exam_config_id, key: `${c.subject_kind}:${c.subject_id}`, name: c.name,
-      kind: c.subject_kind, subjectId: c.subject_id, mark: Number(c.mark),
+      kind: c.subject_kind, subjectId: c.subject_id, mark: Number(c.max_mark),
     }));
     res.forEach((r) => { scores[`${t.type}:${r.exam_config_id}:${r.student_id}`] = Number(r.score); });
   }
@@ -30,6 +39,7 @@ async function termScores(classArmId, termId) {
   const rows = students.map((stu) => {
     const bySubject = {};
     configs.forEach((c) => {
+      if (!offered.has(`${c.kind}:${c.subjectId}:${stu.class_arm_id}`)) return;
       if (c.kind === 'optional' && !enrolled.has(`${stu.id}:${c.subjectId}`)) return;
       const entry = (bySubject[c.key] ||= { name: c.name, obj: 0, theory: 0, max: 0 });
       entry[c.type === 'OBJ' ? 'obj' : 'theory'] += scores[`${c.type}:${c.id}:${stu.id}`] || 0;
@@ -43,7 +53,7 @@ async function termScores(classArmId, termId) {
     });
     const average = percents.length ? round1(percents.reduce((a, b) => a + b, 0) / percents.length) : 0;
     return {
-      dbId: stu.id, id: stu.uid, studentId: stu.student_id, name: `${stu.first_name} ${stu.last_name}`, gender: stu.gender,
+      dbId: stu.id, id: stu.uid, studentId: stu.student_id, name: `${stu.first_name} ${stu.last_name}`, gender: stu.gender, arm: stu.arm_name,
       subjects, average, status: average >= PASS_AVERAGE ? 'Passed' : 'Failed',
     };
   });
@@ -57,20 +67,20 @@ async function termScores(classArmId, termId) {
 // ---------- admin: class sheet ----------
 async function view(query) {
   const term = await termService.resolveTerm(query);
-  const arms = await resultModel.findClassArms({ classArmUid: query.classArmId, className: query.class, armName: query.arm });
-  const released = new Set(await resultModel.releasedClassArmIds(term.id));
+  const classes = await resultModel.findClasses({ classUid: query.classId, className: query.class });
+  const released = new Set(await resultModel.releasedClassIds(term.id));
 
   const results = [];
   const subjects = new Set();
   const sheets = [];
-  for (const ca of arms) {
-    const sc = await termScores(ca.class_arm_id, term.id);
+  for (const cls of classes) {
+    const sc = await termScores(cls.class_id, term.id);
     sc.subjects.forEach((s) => subjects.add(s));
     sc.students.forEach((s) => results.push({
-      id: s.studentId, uid: s.id, name: s.name, class: ca.class_name, arm: ca.arm_name, gender: s.gender,
+      id: s.studentId, uid: s.id, name: s.name, class: cls.class_name, arm: s.arm, gender: s.gender,
       subjects: s.subjects, average: s.average, position: s.position, status: s.status,
     }));
-    sheets.push({ classArmId: ca.uid, fullClassName: ca.full_class_name, released: released.has(ca.class_arm_id), students: sc.students.length });
+    sheets.push({ classId: cls.uid, className: cls.class_name, released: released.has(cls.class_id), students: sc.students.length });
   }
   return {
     results, subjects: [...subjects].sort(), sheets,
@@ -79,15 +89,15 @@ async function view(query) {
   };
 }
 
-async function setRelease({ classArmId, session, term: termName, release }, actor) {
+async function setRelease({ classId, session, term: termName, release }, actor) {
   const term = await termService.resolveTerm({ session, term: termName });
-  const classArm = await resultModel.findClassArmByUid(classArmId);
-  if (!classArm) throw notFound('Class not found');
-  if (release) await resultModel.upsertRelease(classArm.class_arm_id, term.id, actor.id);
-  else await resultModel.deleteRelease(classArm.class_arm_id, term.id);
+  const schoolClass = await resultModel.findClassByUid(classId);
+  if (!schoolClass) throw notFound('Class not found');
+  if (release) await resultModel.upsertRelease(schoolClass.class_id, term.id, actor.id);
+  else await resultModel.deleteRelease(schoolClass.class_id, term.id);
   await activityService.log({
     adminId: actor.id, type: 'result',
-    activity: `${release ? 'Released' : 'Withdrew'} ${term.term} ${term.session} results for ${classArm.full_class_name}`,
+    activity: `${release ? 'Released' : 'Withdrew'} ${term.term} ${term.session} results for ${schoolClass.class_name}`,
   });
   return { released: release };
 }
@@ -104,35 +114,32 @@ async function theorySheet({ examId }) {
   const students = await resultModel.theorySheetRows(row);
   return {
     exam: examService.shape(row),
-    maxScore: Number(row.mark),
+    maxScore: Number(row.percentage_marks),
     students: students.map((s) => ({
       id: s.uid, studentId: s.student_id, name: `${s.first_name} ${s.last_name}`,
-      attempted: !!s.attempt_status, submitted: s.attempt_status === 'submitted',
+      status: s.attempt_status === 'submitted' ? 'Done' : 'Not done',
       score: s.score === null ? null : Number(s.score), remarks: s.remarks || '',
     })),
   };
-}
-
-async function theoryAnswers({ examId, studentId }) {
-  const row = await loadTheoryExam(examId);
-  const student = await studentModel.findBasicByUid(studentId);
-  if (!student) throw notFound('Student not found');
-  const rows = await resultModel.theoryAnswersOf(student.id, row.exam_config_id);
-  return rows.map((r) => ({ id: r.uid, question: r.question, marks: Number(r.marks), answer: r.answer || '' }));
 }
 
 async function recordTheory({ examId, studentId, score, remarks }, actor) {
   const row = await loadTheoryExam(examId);
   const student = await studentModel.findBasicByUid(studentId);
   if (!student) throw notFound('Student not found');
-  if (student.class_arm_id !== row.class_arm_id) throw badRequest("That student is not in this exam's class.");
-  if (score > Number(row.mark)) throw badRequest(`Score cannot be more than ${row.mark}.`);
+  const isSubmitted = await resultModel.findSubmittedTheoryByStudent(student.id, row.exam_config_id);
+  if (student.class_id !== row.class_id) throw badRequest("That student is not in this exam's class.");
+  if (!(await schoolModel.isSubjectOfferedToArm(row.subject_kind, row.subject_id, student.class_arm_id))) {
+    throw badRequest("That subject is not offered in the student's class arm.");
+  }
+  if (score > Number(row.percentage_marks)) throw badRequest(`Score cannot be more than ${row.percentage_marks}.`);
+  if (isSubmitted?.attempt_status !== 'submitted') throw badRequest(`${student.first_name} ${student.last_name} has not done this examination. Records cannot be taken`);
 
   await resultModel.upsertTheoryResult({ studentId: student.id, cfgId: row.exam_config_id, score, remarks, adminId: actor.id });
   await activityService.log({
     adminId: actor.id, type: 'result',
     activity: `Recorded ${row.subject_name} theory marks for ${student.first_name} ${student.last_name}`,
-    description: `${score}/${row.mark} · ${row.full_class_name}`,
+    description: `${score}/${row.percentage_marks} · ${row.class_name}`,
   });
   return { saved: true };
 }
@@ -141,23 +148,23 @@ async function recordTheory({ examId, studentId, score, remarks }, actor) {
 async function history(studentDbId, releasedOnly) {
   const seen = new Set();
   const pairs = (await resultModel.historyPairs(studentDbId)).filter((p) => {
-    const key = `${p.term_id}:${p.class_arm_id}`;
+    const key = `${p.term_id}:${p.class_id}`;
     return seen.has(key) ? false : seen.add(key);
   });
 
   const current = await termService.getCurrentTerm();
   const sessions = new Map();
   for (const p of pairs) {
-    if (releasedOnly && !(await resultModel.isReleased(p.class_arm_id, p.term_id))) continue;
-    const info = await resultModel.termAndClassName(p.term_id, p.class_arm_id);
-    const sc = await termScores(p.class_arm_id, p.term_id);
+    if (releasedOnly && !(await resultModel.isReleased(p.class_id, p.term_id))) continue;
+    const info = await resultModel.termAndClassName(p.term_id, p.class_id);
+    const sc = await termScores(p.class_id, p.term_id);
     const me = sc.students.find((s) => s.dbId === studentDbId);
     if (!me) continue;
     if (!sessions.has(info.session)) sessions.set(info.session, { session: info.session, current: false, terms: [] });
     const entry = sessions.get(info.session);
     if (p.term_id === current.id) entry.current = true;
     entry.terms.push({
-      term: info.term, class: info.full_class_name, average: me.average, position: me.position, totalStudents: sc.totalStudents, status: me.status,
+      term: info.term, class: info.class_name, average: me.average, position: me.position, totalStudents: sc.totalStudents, status: me.status,
       subjects: Object.fromEntries(Object.entries(me.subjects).map(([k, v]) => [k, { obj: v.obj, theory: v.theory, total: v.total }])),
     });
   }
@@ -239,4 +246,4 @@ async function saveReview(b, actor) {
   return { saved: true };
 }
 
-module.exports = { termScores, view, setRelease, theorySheet, theoryAnswers, recordTheory, past, mine, getReview, saveReview };
+module.exports = { termScores, view, setRelease, theorySheet, recordTheory, past, mine, getReview, saveReview };

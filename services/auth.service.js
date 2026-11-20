@@ -8,9 +8,11 @@ const schoolModel = require('../models/school.model');
 const tokenService = require('./token.service');
 const activityService = require('./activity.service');
 const { ROLES } = require('../constants');
+const EXAM_OPERATOR_SCOPE = 'exam_operator';
 
 // ---------- public shapes (never include hashes) ----------
 const publicAdmin = (a) => ({ id: a.uid, fullName: a.full_name, username: a.username, email: a.email, role: a.role });
+const publicExamOperator = (a) => ({ id: a.uid, fullName: a.full_name, role: EXAM_OPERATOR_SCOPE });
 
 const publicStudent = (s) => ({
   id: s.uid,
@@ -28,7 +30,11 @@ const publicStudent = (s) => ({
   mustChangePassword: !s.password_changed,
 });
 
-const adminSubject = (a) => ({ type: 'admin', id: a.id, uid: a.uid, role: a.role });
+const adminSubject = (a, scope) => ({
+  type: 'admin', id: a.id, uid: a.uid,
+  role: scope === EXAM_OPERATOR_SCOPE ? EXAM_OPERATOR_SCOPE : a.role,
+  ...(scope ? { scope } : {}),
+});
 const studentSubject = (s) => ({ type: 'student', id: s.id, uid: s.uid, role: ROLES.STUDENT });
 
 const BAD_LOGIN = 'Invalid credentials.';
@@ -56,7 +62,7 @@ async function adminSignup({ fullName, email, username, password }, meta) {
   return { ...tokens, user: publicAdmin(admin) };
 }
 
-async function adminLogin({ emailOrUsername, password }, meta) {
+async function loginAdmin({ emailOrUsername, password }, meta, scope) {
   const admin = await adminModel.findForLogin(emailOrUsername.toLowerCase());
   // Same error + same work whether the account exists or not.
   const valid = admin ? await comparePassword(password, admin.password_hash) : await compareDummy(password);
@@ -64,9 +70,13 @@ async function adminLogin({ emailOrUsername, password }, meta) {
   if (admin.status !== 'active') throw forbidden('This account has been deactivated. Contact a super admin.');
 
   await adminModel.touchLastLogin(admin.id);
-  const tokens = await tokenService.createSession(adminSubject(admin), meta);
-  return { ...tokens, user: publicAdmin(admin) };
+  const tokens = await tokenService.createSession(adminSubject(admin, scope), meta);
+  return { ...tokens, user: scope === EXAM_OPERATOR_SCOPE ? publicExamOperator(admin) : publicAdmin(admin) };
 }
+
+const adminLogin = (credentials, meta) => loginAdmin(credentials, meta);
+const examLogin = (credentials, meta) => loginAdmin(credentials, meta, EXAM_OPERATOR_SCOPE);
+
 
 // ---------- student ----------
 // Until they pick their own password, a student's password is their last name (any case).
@@ -104,7 +114,7 @@ async function profileOf(subject) {
   }
   const a = await adminModel.findByUid(subject.uid);
   if (!a || a.status !== 'active') throw unauthorized('Account no longer active');
-  return publicAdmin(a);
+  return subject.scope === EXAM_OPERATOR_SCOPE ? publicExamOperator(a) : publicAdmin(a);
 }
 
 async function refresh(refreshToken, meta) {
@@ -122,6 +132,5 @@ const logoutEverywhere = (user) => tokenService.revokeAllForSubject(user.type, u
 const me = (user) => profileOf(user);
 
 module.exports = {
-  adminSignup, adminLogin, studentLogin, changeStudentPassword, refresh, logout, logoutEverywhere, me,
-  publicStudent,
-};
+  adminSignup, adminLogin, examLogin, studentLogin, changeStudentPassword, refresh, logout, logoutEverywhere, me,
+  publicStudent};

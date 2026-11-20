@@ -21,6 +21,7 @@
     "mammoth": "^1.13.0",
     "multer": "^2.4.0",
     "mysql2": "^3.24.5",
+    "nodemailer": "^10.2.1",
     "pdf-parse": "^2.4.5",
     "router": "^2.2.0",
     "zod": "^4.6.6"

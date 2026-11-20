@@ -10,8 +10,8 @@ async function performance(termId) {
   const perClass = new Map();
   let sum = 0;
   let count = 0;
-  for (const ca of await dashboardModel.classArmsWithClass()) {
-    const sheet = await resultService.termScores(ca.class_arm_id, termId);
+  for (const ca of await dashboardModel.classes()) {
+    const sheet = await resultService.termScores(ca.class_id, termId);
     const scored = sheet.students.filter((s) => Object.keys(s.subjects).length > 0);
     if (!scored.length) continue;
     const total = scored.reduce((a, s) => a + s.average, 0);

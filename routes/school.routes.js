@@ -16,7 +16,7 @@ router.get('/', asAnyUser, c.get);
 router.get('/academic-terms', asAnyUser, c.academicTerms);
 
 // admins
-router.put('/', asAdmin, validate({ body: V.update }), c.update);
+router.put('/', asSuperAdmin, validate({ body: V.update }), c.update);
 router.put('/academic-term', asAdmin, validate({ body: V.academicTerm }), c.setAcademicTerm);
 
 const named = { params: idParam, body: V.rename };

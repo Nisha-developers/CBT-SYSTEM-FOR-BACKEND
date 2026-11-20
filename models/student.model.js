@@ -4,7 +4,7 @@ const db = (conn) => conn || pool;
 
 // Student + class/arm names in one row.
 const SELECT = `
-  SELECT s.id, s.uid, s.student_id, s.first_name, s.last_name, s.gender, s.class_arm_id, s.password_changed,
+  SELECT s.id, s.uid, s.student_id, s.first_name, s.last_name, s.gender, s.class_arm_id, ca.class_id, s.password_changed,
          s.created_at, ca.uid AS class_arm_uid, ca.full_class_name, c.class_name, a.arm_name
     FROM students s
     JOIN class_arm ca ON ca.class_arm_id = s.class_arm_id
@@ -71,11 +71,6 @@ async function findAuthByUid(uid) {
   const [rows] = await pool.execute('SELECT id, uid, class_arm_id FROM students WHERE uid = ?', [uid]);
   return rows[0] || null;
 }
-async function findAuthByStudentId(studentId) {
-  const [rows] = await pool.execute('SELECT id, uid, class_arm_id FROM students WHERE student_id = ?', [studentId]);
-  return rows[0] || null;
-}
-
 
 async function findCredentials(id) {
   const [rows] = await pool.execute('SELECT id, password_hash, password_changed FROM students WHERE id = ?', [id]);
@@ -84,15 +79,19 @@ async function findCredentials(id) {
 
 async function findBasicByUid(uid, conn, { lock = false } = {}) {
   const [rows] = await db(conn).execute(
-    `SELECT id, student_id, first_name, last_name, gender, class_arm_id FROM students WHERE uid = ? ${lock ? 'FOR UPDATE' : ''}`,
+    `SELECT s.id, s.student_id, s.first_name, s.last_name, s.gender, s.class_arm_id, ca.class_id
+       FROM students s JOIN class_arm ca ON ca.class_arm_id = s.class_arm_id
+      WHERE s.uid = ? ${lock ? 'FOR UPDATE' : ''}`,
     [uid]);
   return rows[0] || null;
 }
 
-async function findByClassArm(classArmId) {
+async function findByClass(classId) {
   const [rows] = await pool.execute(
-    `SELECT id, uid, student_id, first_name, last_name, gender FROM students
-      WHERE class_arm_id = ? ORDER BY last_name, first_name`, [classArmId]);
+    `SELECT s.id, s.uid, s.student_id, s.first_name, s.last_name, s.gender, s.class_arm_id, a.arm_name
+       FROM students s JOIN class_arm ca ON ca.class_arm_id = s.class_arm_id
+       JOIN arm a ON a.arm_id = ca.arm_id
+      WHERE ca.class_id = ? ORDER BY a.arm_id, s.last_name, s.first_name`, [classId]);
   return rows;
 }
 
@@ -152,6 +151,30 @@ async function resolveOptionalIds(classArmId, uids, conn) {
   return rows.map((r) => r.id);
 }
 
+// Students of a class arm registered for EVERY one of the given optional subjects.
+async function countStudentsTakingExamPair(classId, a, b) {
+  const offered = (subject) => {
+    const junction = subject.subject_kind === 'optional'
+      ? 'optional_subject_class_junction'
+      : 'subject_class_junction';
+    const enrollment = subject.subject_kind === 'optional'
+      ? ' AND EXISTS (SELECT 1 FROM student_optional_subjects sos WHERE sos.student_id = s.id AND sos.optional_subject_id = ?)'
+      : '';
+    return {
+      sql: `EXISTS (SELECT 1 FROM ${junction} j WHERE j.subject_id = ? AND j.class_arm_id = ca.class_arm_id)${enrollment}`,
+      params: subject.subject_kind === 'optional' ? [subject.subject_id, subject.subject_id] : [subject.subject_id],
+    };
+  };
+  const subjectA = offered(a);
+  const subjectB = offered(b);
+  const [[row]] = await pool.execute(
+    `SELECT COUNT(DISTINCT s.id) AS c
+       FROM students s JOIN class_arm ca ON ca.class_arm_id = s.class_arm_id
+      WHERE ca.class_id = ? AND ${subjectA.sql} AND ${subjectB.sql}`,
+    [classId, ...subjectA.params, ...subjectB.params]);
+  return row.c;
+}
+
 async function replaceOptionalSubjects(studentId, optionalIds, conn) {
   const c = db(conn);
   await c.execute('DELETE FROM student_optional_subjects WHERE student_id = ?', [studentId]);
@@ -162,6 +185,6 @@ async function replaceOptionalSubjects(studentId, optionalIds, conn) {
 
 module.exports = {
   list, count, findByUid, findById, findForLogin, findAuthById, findAuthByUid, findCredentials, findBasicByUid,
-  findByClassArm, insert, update, remove, updatePassword,
-  optionalSubjectsOf, enrolledOptionalUids, enrolledPairs, resolveOptionalIds, replaceOptionalSubjects, findAuthByStudentId
+  findByClass, insert, update, remove, updatePassword,
+  countStudentsTakingExamPair, optionalSubjectsOf, enrolledOptionalUids, enrolledPairs, resolveOptionalIds, replaceOptionalSubjects,
 };

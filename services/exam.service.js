@@ -1,13 +1,13 @@
 const examModel = require('../models/exam.model');
 const schoolModel = require('../models/school.model');
 const termService = require('./term.service');
+const scheduleService = require('./schedule.service');
 const activityService = require('./activity.service');
 const TYPES = require('../constants/examTypes');
-const { EXAM_PASS_RATIO } = require('../constants');
 const { newUid } = require('../utils/uid');
 const { badRequest, notFound, conflict, unprocessable } = require('../utils/errors');
 const { withTransaction } = require('../utils/transaction');
-const { fmtDate, hhmm, schoolInstant, round2 } = require('../utils/datetime');
+const { fmtDate, hhmm, schoolInstant } = require('../utils/datetime');
 const V = require('../validations/exam.validation');
 
 // ---------- public exam id: "obj-<uid>" / "theory-<uid>" ----------
@@ -23,7 +23,7 @@ function parseExamId(raw) {
 const examStart = (row) => schoolInstant(row.date_of_exam, row.time_of_exam);
 // Late arrivals may still begin until the scheduled window has ended.
 const examWindowEnd = (row) => new Date(examStart(row).getTime() + row.duration * 60000);
-const requiredQuestions = (row) => (row.exam_type === 'OBJ' ? row.question_display : row.total_question_set);
+const requiredQuestions = (row) => (row.exam_type === 'OBJ' ? row.question_display : 1);
 
 function computeStatus(row, now = new Date()) {
   if (row.uploaded < requiredQuestions(row)) return 'Draft';
@@ -42,18 +42,16 @@ function shape(row) {
     subjectId: row.subject_uid,
     subjectKind: row.subject_kind,
     class: row.class_name,
-    arm: row.arm_name,
-    classArmId: row.class_arm_uid,
-    fullClassName: row.full_class_name,
+    classId: row.class_uid,
     status: computeStatus(row),
-    totalQuestions: row.total_question_set,
-    questionsToDisplay: row.exam_type === 'OBJ' ? row.question_display : row.total_question_set,
+    ...(row.exam_type === 'OBJ' ? {
+      totalQuestions: row.total_question_set,
+      questionsToDisplay: row.question_display,
+    } : {}),
     uploadedQuestions: row.uploaded,
-    markPerQuestion: row.mark_per_question,
+    percentageMark: row.percentage_marks,
     durationMinutes: row.duration,
     duration: `${row.duration} mins`,
-    totalMarks: row.mark,
-    passMark: row.pass_mark,
     date: fmtDate(row.date_of_exam),
     dateISO: row.date_of_exam,
     time: hhmm(row.time_of_exam),
@@ -67,6 +65,18 @@ function shape(row) {
     hasAttempts: row.attempts > 0,
     startsAt: examStart(row).toISOString(),
     endsAt: examWindowEnd(row).toISOString(),
+  };
+}
+// services/exam.service.js
+async function uploadImage(rawId, file) {
+  if (!file?.path) throw badRequest('No image uploaded.');
+
+  // Confirm the exam exists and the actor is allowed to touch it
+  await loadRow(rawId);
+
+  return {
+    url: file.path,          // Cloudinary secure_url
+    publicId: file.filename, // cloudinary public_id, useful if you later want deletion
   };
 }
 
@@ -92,23 +102,41 @@ async function getForAdmin(rawId) {
 
 async function create(input, actor) {
   const t = TYPES[input.type];
-  const classArm = await examModel.findClassArmByUid(input.classArmId);
-  if (!classArm) throw badRequest('That class/arm does not exist.');
+  const schoolClass = await examModel.findClassByUid(input.classId);
+  if (!schoolClass) throw badRequest('That class does not exist.');
   const subjectId = await examModel.findSubjectIdByUid(input.subjectKind, input.subjectId);
   if (!subjectId) throw badRequest('That subject does not exist.');
-  if (!(await schoolModel.isSubjectOffered(input.subjectKind, subjectId, classArm.class_arm_id))) {
-    throw badRequest(`That subject is not offered in ${classArm.full_class_name}.`);
+  if (!(await schoolModel.isSubjectOffered(input.subjectKind, subjectId, schoolClass.class_id))) {
+    throw badRequest(`That subject is not offered in ${schoolClass.class_name}.`);
   }
 
+  // two exams must never overlap for the same students
+  await scheduleService.assertNoClashForNewExam({
+    classId: schoolClass.class_id, subjectKind: input.subjectKind, subjectId,
+    date: input.date, time: input.time, durationMinutes: input.durationMinutes,
+  });
+
   const term = await termService.getCurrentTerm();
-  const counted = input.type === 'OBJ' ? input.questionsToDisplay : input.totalQuestions;
-  const mark = round2(counted * input.markPerQuestion);
   const uid = newUid();
 
   try {
-    await examModel.insertConfig(t, {
-      uid, ...input, instructions: input.instructions || null, mark, passMark: round2(Math.ceil(mark * EXAM_PASS_RATIO * 100) / 100),
-      subjectId, classArmId: classArm.class_arm_id, termId: term.id, createdBy: actor.id,
+    await withTransaction(async (conn) => {
+      await examModel.lockClass(schoolClass.class_id, conn);
+      const pairedMark = await examModel.findPairedExamMark(input.type, {
+        subjectKind: input.subjectKind,
+        subjectId,
+        classId: schoolClass.class_id,
+        termId: term.id,
+      }, conn);
+      const configuredMark = input.percentageMark;
+      if (pairedMark !== null
+        && Math.round(Number(pairedMark) * 100) + Math.round(configuredMark * 100) !== 10000) {
+        throw conflict('The objective and theory marks for this subject and class must add up to 100%.');
+      }
+      await examModel.insertConfig(t, {
+        uid, ...input, instructions: input.instructions || null,
+        subjectId, classId: schoolClass.class_id, termId: term.id, createdBy: actor.id,
+      }, conn);
     });
   } catch (err) {
     if (err.code === 'ER_DUP_ENTRY') throw conflict(`A ${input.type === 'OBJ' ? 'objective' : 'theory'} exam for this subject and class already exists this term.`);
@@ -119,7 +147,7 @@ async function create(input, actor) {
   await activityService.log({
     adminId: actor.id, type: 'exam',
     activity: `Created ${input.type === 'OBJ' ? 'an objective' : 'a theory'} exam "${input.title}"`,
-    description: `${row.subject_name} · ${classArm.full_class_name}`,
+    description: `${row.subject_name} · ${schoolClass.class_name}`,
   });
   return shape(row);
 }
@@ -129,7 +157,7 @@ async function setOpen(rawId, open, actor) {
   await examModel.setOpen(t, row.exam_config_id, open);
   await activityService.log({
     adminId: actor.id, type: 'exam', activity: `${open ? 'Opened' : 'Closed'} exam "${row.title}"`,
-    description: `${row.subject_name} · ${row.full_class_name}`,
+    description: `${row.subject_name} · ${row.class_name}`,
   });
   return shape((await loadRow(rawId)).row);
 }
@@ -155,7 +183,7 @@ async function listQuestions(rawId) {
       options: { A: q.option_a, B: q.option_b, C: q.option_c, D: q.option_d }, correctOption: q.correct_option,
     }));
   }
-  return (await examModel.listTheoryQuestions(row.exam_config_id)).map((q) => ({ id: q.uid, text: q.question, marks: q.marks }));
+  return (await examModel.listTheoryQuestions(row.exam_config_id)).map((q) => ({ id: q.uid, text: q.question }));
 }
 
 // Validate one raw question for this exam, rejecting nonsense before anything is stored.
@@ -178,7 +206,7 @@ async function addQuestions(rawId, list, actor) {
   const { t, row } = await loadRow(rawId);
   if (row.attempts > 0) throw conflict('Students have already started this exam, so its questions are locked.');
   if (!list.length) throw unprocessable('No questions supplied');
-  const room = row.total_question_set - row.uploaded;
+  const room = t.type === 'OBJ' ? row.total_question_set - row.uploaded : Infinity;
   if (list.length > room) {
     throw conflict(room > 0
       ? `This exam only has room for ${room} more question${room === 1 ? '' : 's'} (total set: ${row.total_question_set}).`
@@ -187,24 +215,26 @@ async function addQuestions(rawId, list, actor) {
   const questions = list.map((raw) => checkQuestion(raw, t, row));   // validate everything first
 
   await withTransaction(async (conn) => {
-    const classArm = await examModel.findClassArmByUid(row.class_arm_uid, conn);
-    const common = { subjectKind: row.subject_kind, subjectId: row.subject_id, classId: classArm.class_id };
+    const common = { subjectKind: row.subject_kind, subjectId: row.subject_id, classId: row.class_id };
     for (const q of questions) {
       if (t.type === 'OBJ') {
         const id = await examModel.insertObjQuestion({ uid: newUid(), ...q, ...common }, conn);
         await examModel.linkObjQuestion(row.exam_config_id, id, conn);
       } else {
         const id = await examModel.insertTheoryQuestion({ uid: newUid(), text: q.text, ...common }, conn);
-        await examModel.linkTheoryQuestion(row.exam_config_id, id, row.mark_per_question, conn);
+        await examModel.linkTheoryQuestion(row.exam_config_id, id, conn);
       }
     }
     await activityService.log({
       adminId: actor.id, type: 'exam',
       activity: `Added ${questions.length} question${questions.length === 1 ? '' : 's'} to "${row.title}"`,
-      description: `${row.subject_name} · ${row.full_class_name}`, conn,
+      description: `${row.subject_name} · ${row.class_name}`, conn,
     });
   });
-  return { questions: await listQuestions(rawId), total: row.total_question_set };
+  return {
+    questions: await listQuestions(rawId),
+    ...(t.type === 'OBJ' ? { total: row.total_question_set } : {}),
+  };
 }
 
 async function removeQuestion(rawId, questionUid) {
@@ -217,5 +247,5 @@ async function removeQuestion(rawId, questionUid) {
 
 module.exports = {
   publicId, parseExamId, loadRow, shape, computeStatus, examStart, examWindowEnd, list, getForAdmin, create,
-  setOpen, remove, listQuestions, addQuestions, removeQuestion,
+  setOpen, remove, listQuestions, addQuestions, removeQuestion,uploadImage
 };

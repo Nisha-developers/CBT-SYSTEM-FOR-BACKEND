@@ -5,6 +5,8 @@ const { withTransaction } = require('../utils/transaction');
 const studentModel = require('../models/student.model');
 const schoolModel = require('../models/school.model');
 const activityService = require('./activity.service');
+const scheduleService = require('./schedule.service');
+const termService = require('./term.service');
 const tokenService = require('./token.service');
 
 const defaultPassword = (lastName) => lastName.trim().toLowerCase();
@@ -59,7 +61,7 @@ async function resolveClassArm(uid, conn) {
 async function resolveOptional(classArmId, uids, conn) {
   const unique = [...new Set(uids)];
   const ids = await studentModel.resolveOptionalIds(classArmId, unique, conn);
-  if (ids.length !== unique.length) throw badRequest('One or more optional subjects are not offered in that class.');
+  if (ids.length !== unique.length) throw badRequest('One or more optional subjects are not offered in that class arm.');
   return ids;
 }
 
@@ -70,6 +72,11 @@ async function create(body, actor) {
     await withTransaction(async (conn) => {
       const classArm = await resolveClassArm(body.classArmId, conn);
       const optionalIds = await resolveOptional(classArm.class_arm_id, body.optionalSubjectIds, conn);
+      await scheduleService.assertStudentTimetableClear({
+        classId: classArm.class_id, classArmId: classArm.class_arm_id,
+        termId: (await termService.getCurrentTerm(conn)).id,
+        optionalSubjectIds: optionalIds, studentName: `${body.firstName} ${body.lastName}`,
+      });
       const id = await studentModel.insert({
         uid, studentId: body.studentId, firstName: body.firstName, lastName: body.lastName,
         gender: body.gender || null, classArmId: classArm.class_arm_id, passwordHash,
@@ -93,7 +100,8 @@ async function update(uid, body, actor) {
       const current = await studentModel.findBasicByUid(uid, conn, { lock: true });
       if (!current) throw notFound('Student not found');
 
-      const classArmId = body.classArmId ? (await resolveClassArm(body.classArmId, conn)).class_arm_id : current.class_arm_id;
+      const classArm = body.classArmId ? await resolveClassArm(body.classArmId, conn) : current;
+      const classArmId = classArm.class_arm_id;
       await studentModel.update(current.id, {
         studentId: body.studentId ?? current.student_id,
         firstName: body.firstName ?? current.first_name,
@@ -103,7 +111,13 @@ async function update(uid, body, actor) {
       }, conn);
 
       if (body.optionalSubjectIds) {
-        await studentModel.replaceOptionalSubjects(current.id, await resolveOptional(classArmId, body.optionalSubjectIds, conn), conn);
+        const optionalIds = await resolveOptional(classArm.class_arm_id, body.optionalSubjectIds, conn);
+        await scheduleService.assertStudentTimetableClear({
+          classId: classArm.class_id, classArmId: classArm.class_arm_id,
+          termId: (await termService.getCurrentTerm(conn)).id, optionalSubjectIds: optionalIds,
+          studentName: `${body.firstName ?? current.first_name} ${body.lastName ?? current.last_name}`,
+        });
+        await studentModel.replaceOptionalSubjects(current.id, optionalIds, conn);
       } else if (classArmId !== current.class_arm_id) {
         await studentModel.replaceOptionalSubjects(current.id, [], conn);   // old choices belonged to the old class
       }

@@ -13,14 +13,7 @@ const schema = z.object({
   DB_USER: z.string().min(1),
   DB_PASSWORD: z.string().default(''),
   DB_NAME: z.string().min(1),
-  CLIENT_ORIGIN: z.string().default('http://localhost:5173').transform(csv),
-VERCEL_ORIGIN: z.string().default('').transform(csv),
 
-COOKIE_SAMESITE: z.enum(['strict', 'lax', 'none']).default('strict'),
-COOKIE_SECURE: z.string().optional(),
-TRUST_PROXY: z.coerce.number().int().min(0).default(0),
-
-  // Two different secrets, like the reference project: a stolen access token can never mint refresh tokens.
   ACCESS_TOKEN_SECRET: z.string().min(32, 'ACCESS_TOKEN_SECRET must be at least 32 characters'),
   REFRESH_TOKEN_SECRET: z.string().min(32, 'REFRESH_TOKEN_SECRET must be at least 32 characters'),
   ACCESS_TOKEN_TTL: z.string().regex(/^\d+[smh]$/, 'e.g. 15m').default('15m'),
@@ -32,9 +25,22 @@ TRUST_PROXY: z.coerce.number().int().min(0).default(0),
   COOKIE_SECURE: z.string().optional(),
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
 
+  // ---- SMTP / email ----
+  SMTP_HOST: z.string().min(1),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_SECURE: z.string().optional(),
+  SMTP_USER: z.string().min(1),
+  SMTP_PASS: z.string().min(1),
+  SMTP_FROM: z.string().optional(),
+  APP_URL: z.string().url().default('http://localhost:5000'),
+
   SCHOOL_TZ_OFFSET: z.string().regex(/^[+-]\d{2}:\d{2}$/).default('+01:00'),
   ANTHROPIC_API_KEY: z.string().optional(),
   ANTHROPIC_MODEL: z.string().default('claude-sonnet-5-5'),
+    OPENROUTER_API_KEY: z.string().optional(),
+  OPENROUTER_MODELS: z.string()
+    .default('deepseek/deepseek-chat-v3.1:free,deepseek/deepseek-r1-0528:free')
+    .transform(csv),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -43,7 +49,6 @@ if (!parsed.success) {
   parsed.error.issues.forEach((i) => console.error(`  - ${i.path.join('.')}: ${i.message}`));
   process.exit(1);
 }
-
 
 const env = parsed.data;
 if (env.ACCESS_TOKEN_SECRET === env.REFRESH_TOKEN_SECRET) {
@@ -56,5 +61,10 @@ if (env.COOKIE_SAMESITE === 'none' && !env.COOKIE_SECURE) {
   console.error('COOKIE_SAMESITE=none requires COOKIE_SECURE=true (browsers reject it otherwise).');
   process.exit(1);
 }
+
+// ---- SMTP derived values ----
+env.SMTP_SECURE = env.SMTP_SECURE === undefined ? env.SMTP_PORT === 465 : bool(env.SMTP_SECURE);
+env.SMTP_FROM = env.SMTP_FROM || env.SMTP_USER;
+env.APP_URL = env.APP_URL.replace(/\/$/, '');
 
 module.exports = env;

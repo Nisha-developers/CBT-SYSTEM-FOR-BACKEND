@@ -14,10 +14,16 @@ const REUSE_GRACE_MS = 10_000;
 const EXPIRED = 'Session expired. Please log in again.';
 
 // The live account behind a token subject (null if deleted / deactivated).
-async function loadSubject(type, uid) {
+async function loadSubject(type, uid, scope) {
   if (type === 'admin') {
+    
     const a = await adminModel.findAuthByUid(uid);
-    return a && a.status === 'active' ? { type: 'admin', id: a.id, uid: a.uid, role: a.role } : null;
+    if (!a || a.status !== 'active' || (scope && scope !== 'exam_operator')) return null;
+    return {
+      type: 'admin', id: a.id, uid: a.uid,
+      role: scope === 'exam_operator' ? scope : a.role,
+      ...(scope ? { scope } : {}),
+    };
   }
   if (type === 'student') {
     const s = await studentModel.findAuthByUid(uid);
@@ -28,12 +34,14 @@ async function loadSubject(type, uid) {
 
 // New access + refresh token. The refresh token is stored (hashed) so it can be rotated and revoked.
 async function createSession(subject, meta = {}, { familyId = crypto.randomUUID(), conn } = {}) {
-  const refreshToken = signRefreshToken({ sub: subject.uid, type: subject.type, fid: familyId });
+  const refreshToken = signRefreshToken({ sub: subject.uid, type: subject.type, fid: familyId, scope: subject.scope });
   await refreshTokenModel.insert({
     tokenHash: sha256(refreshToken), familyId, subjectType: subject.type, subjectId: subject.id,
     expiresAt: expiryOf(refreshToken), userAgent: (meta.userAgent || '').slice(0, 255), ip: meta.ip,
   }, conn);
-  const accessToken = signAccessToken({ sub: subject.uid, type: subject.type, role: subject.role, fid: familyId });
+  const accessToken = signAccessToken({
+    sub: subject.uid, type: subject.type, role: subject.role, fid: familyId, scope: subject.scope,
+  });
   return { accessToken, refreshToken };
 }
 
@@ -56,7 +64,7 @@ async function rotate(refreshToken, meta = {}) {
     throw unauthorized(EXPIRED);
   }
 
-  const subject = await loadSubject(payload.type, payload.sub);
+  const subject = await loadSubject(payload.type, payload.sub, payload.scope);
   if (!subject) {
     await refreshTokenModel.revokeFamily(stored.family_id);
     throw unauthorized(EXPIRED);
