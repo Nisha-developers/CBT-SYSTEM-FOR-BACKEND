@@ -95,9 +95,26 @@ async function list({ type, term }) {
   return rows.map(shape);
 }
 
+async function listQuestions(rawId) {
+  const { t, row } = await loadRow(rawId);
+  if (t.type === 'OBJ') {
+    return (await examModel.listObjQuestions(row.exam_config_id)).map((q) => ({
+      id: q.uid, text: q.question,
+      passageUid: q.passage_uid || null,
+      isTrueFalse: !!q.is_true_false,
+      position: q.position,
+      options: { A: q.option_a, B: q.option_b, C: q.option_c, D: q.option_d },
+      correctOption: q.correct_option,
+    }));
+  }
+  return (await examModel.listTheoryQuestions(row.exam_config_id)).map((q) => ({ id: q.uid, text: q.question }));
+}
+
 async function getForAdmin(rawId) {
-  const { row } = await loadRow(rawId);
-  return { ...shape(row), questions: await listQuestions(rawId) };
+  const { t, row } = await loadRow(rawId);
+  const base = { ...shape(row), questions: await listQuestions(rawId) };
+  if (t.type === 'OBJ') base.passages = await examModel.listPassages(row.exam_config_id);
+  return base;
 }
 
 async function create(input, actor) {
@@ -175,29 +192,24 @@ async function remove(rawId, actor) {
 }
 
 // ---------- questions ----------
-async function listQuestions(rawId) {
-  const { t, row } = await loadRow(rawId);
-  if (t.type === 'OBJ') {
-    return (await examModel.listObjQuestions(row.exam_config_id)).map((q) => ({
-      id: q.uid, text: q.question, passage: q.passage,
-      options: { A: q.option_a, B: q.option_b, C: q.option_c, D: q.option_d }, correctOption: q.correct_option,
-    }));
-  }
-  return (await examModel.listTheoryQuestions(row.exam_config_id)).map((q) => ({ id: q.uid, text: q.question }));
-}
 
 // Validate one raw question for this exam, rejecting nonsense before anything is stored.
 function checkQuestion(raw, t, row) {
+  const isTF = raw.isTrueFalse ?? !!row.true_or_false;
   const parsed = t.type === 'THEORY'
     ? V.theoryQuestion.safeParse({ text: raw.text ?? raw.question })
-    : V.objQuestion.safeParse({ text: raw.text ?? raw.question, passage: raw.passage ?? null, options: raw.options || {}, correctOption: raw.correctOption ?? raw.correct ?? '' });
+    : V.objQuestion.safeParse({
+        text: raw.text ?? raw.question,
+        isTrueFalse: isTF,
+        options: raw.options || {},
+        correctOption: raw.correctOption ?? raw.correct ?? '',
+      });
   if (!parsed.success) throw unprocessable(parsed.error.issues[0].message);
   const q = parsed.data;
   if (t.type === 'OBJ') {
-    const needed = row.true_or_false ? ['A', 'B'] : ['A', 'B', 'C', 'D'];
+    const needed = q.isTrueFalse ? ['A', 'B'] : ['A', 'B', 'C', 'D'];
     for (const k of needed) if (!q.options[k]) throw unprocessable(`Option ${k} is required`);
     if (!needed.includes(q.correctOption)) throw unprocessable(`Correct option must be one of ${needed.join(', ')}`);
-    if (!row.passage) q.passage = null;
   }
   return q;
 }
@@ -212,13 +224,25 @@ async function addQuestions(rawId, list, actor) {
       ? `This exam only has room for ${room} more question${room === 1 ? '' : 's'} (total set: ${row.total_question_set}).`
       : `All ${row.total_question_set} questions have already been added.`);
   }
-  const questions = list.map((raw) => checkQuestion(raw, t, row));   // validate everything first
+  const questions = list.map((raw) => checkQuestion(raw, t, row));
 
   await withTransaction(async (conn) => {
     const common = { subjectKind: row.subject_kind, subjectId: row.subject_id, classId: row.class_id };
-    for (const q of questions) {
+    const passageIdByUid = {};
+    for (const raw of list) {
+      if (!raw.passageUid) continue;
+      if (passageIdByUid[raw.passageUid] === undefined) {
+        const p = await examModel.findPassageByUid(row.exam_config_id, raw.passageUid, conn);
+        if (!p) throw unprocessable(`Passage ${raw.passageUid} not found in this exam.`);
+        passageIdByUid[raw.passageUid] = p.id;
+      }
+    }
+    let pos = row.uploaded;
+    for (let i = 0; i < questions.length; i++) {
+      const q = questions[i];
+      const passageId = list[i].passageUid ? passageIdByUid[list[i].passageUid] : null;
       if (t.type === 'OBJ') {
-        const id = await examModel.insertObjQuestion({ uid: newUid(), ...q, ...common }, conn);
+        const id = await examModel.insertObjQuestion({ uid: newUid(), ...q, passageId, position: pos++, ...common }, conn);
         await examModel.linkObjQuestion(row.exam_config_id, id, conn);
       } else {
         const id = await examModel.insertTheoryQuestion({ uid: newUid(), text: q.text, ...common }, conn);
@@ -231,10 +255,7 @@ async function addQuestions(rawId, list, actor) {
       description: `${row.subject_name} · ${row.class_name}`, conn,
     });
   });
-  return {
-    questions: await listQuestions(rawId),
-    ...(t.type === 'OBJ' ? { total: row.total_question_set } : {}),
-  };
+  return { questions: await listQuestions(rawId), ...(t.type === 'OBJ' ? { total: row.total_question_set } : {}) };
 }
 
 async function removeQuestion(rawId, questionUid) {
@@ -244,8 +265,53 @@ async function removeQuestion(rawId, questionUid) {
   if (!questionId) throw notFound('Question not found in this exam');
   await examModel.removeQuestion(t, questionId);
 }
+async function createPassage(rawId, input, actor) {
+  const { t, row } = await loadRow(rawId);
+  if (t.type !== 'OBJ') throw badRequest('Passages only apply to objective exams.');
+  if (!row.passage) throw badRequest('Turn on passage mode in the exam config first.');
+  if (row.attempts > 0) throw conflict('Questions are locked once students start.');
+  const uid = newUid();
+  const id = await examModel.insertPassage({
+    uid, examConfigId: row.exam_config_id,
+    title: input.title, body: input.body,
+    isCompulsory: input.isCompulsory !== false,
+    position: input.position ?? 0,
+  });
+  return { passage: (await examModel.listPassages(row.exam_config_id)).find(p => p.id === id) };
+}
+
+async function updatePassage(rawId, passageUid, input, actor) {
+  const { t, row } = await loadRow(rawId);
+  if (t.type !== 'OBJ') throw badRequest('Passages only apply to objective exams.');
+  if (row.attempts > 0) throw conflict('Questions are locked once students start.');
+  const p = await examModel.findPassageByUid(row.exam_config_id, passageUid);
+  if (!p) throw notFound('Passage not found');
+  await examModel.updatePassage(p.id, input);
+  return { passage: (await examModel.listPassages(row.exam_config_id)).find(x => x.id === p.id) };
+}
+
+async function removePassage(rawId, passageUid, actor) {
+  const { t, row } = await loadRow(rawId);
+  if (t.type !== 'OBJ') throw badRequest('Passages only apply to objective exams.');
+  if (row.attempts > 0) throw conflict('Questions are locked once students start.');
+  const p = await examModel.findPassageByUid(row.exam_config_id, passageUid);
+  if (!p) throw notFound('Passage not found');
+  if (await examModel.passageHasQuestions(p.id)) throw conflict('Remove the questions under this passage first.');
+  await examModel.removePassage(p.id);
+}
+
+async function setOptions(rawId, { passage, trueOrFalse }, actor) {
+  const { t, row } = await loadRow(rawId);
+  if (t.type !== 'OBJ') throw badRequest('Options only apply to objective exams.');
+  if (row.attempts > 0) throw conflict('Modes cannot be changed once students have started.');
+  await withTransaction(async (conn) => {
+    if (typeof passage === 'boolean')     await examModel.setPassageMode(row.exam_config_id, passage, conn);
+    if (typeof trueOrFalse === 'boolean') await examModel.setTrueFalseMode(row.exam_config_id, trueOrFalse, conn);
+  });
+  return shape((await loadRow(rawId)).row);
+}
 
 module.exports = {
   publicId, parseExamId, loadRow, shape, computeStatus, examStart, examWindowEnd, list, getForAdmin, create,
-  setOpen, remove, listQuestions, addQuestions, removeQuestion,uploadImage
+  setOpen, remove, listQuestions, addQuestions, removeQuestion,uploadImage, createPassage, setOptions, updatePassage, removePassage
 };

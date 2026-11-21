@@ -208,9 +208,15 @@ const deleteAnswer = (attemptId, questionId) => pool.execute(
 // ---------- the paper a student sees (never includes correct answers) ----------
 async function objPaper(attemptId) {
   const [rows] = await pool.query(
-    `SELECT q.uid, q.question, q.passage, q.option_a, q.option_b, q.option_c, q.option_d
-       FROM attempt_questions aq JOIN obj_questions q ON q.id = aq.question_id
-      WHERE aq.attempt_id = ? ORDER BY aq.position`, [attemptId]);
+    `SELECT q.id, q.uid, q.question, q.passage, q.passage_id, q.is_true_false, q.position,
+            q.option_a, q.option_b, q.option_c, q.option_d,
+            p.uid AS passage_uid, p.title AS passage_title, p.body AS passage_body,
+            p.is_compulsory AS passage_compulsory, p.position AS passage_position
+       FROM obj_questions q
+       JOIN attempt_questions aq ON aq.question_id = q.id
+       LEFT JOIN obj_passages p ON p.id = q.passage_id
+      WHERE aq.attempt_id = ?
+      ORDER BY p.position IS NULL, p.position, p.id, q.position, q.id`, [attemptId]);
   return rows;
 }
 
@@ -222,6 +228,10 @@ async function theoryPaper(attemptId, cfgId) {
        JOIN exam_theory_questions l ON l.question_id = q.id AND l.exam_config_id = ?
       WHERE aq.attempt_id = ? ORDER BY aq.position`, [cfgId, attemptId]);
   return rows;
+}
+async function findQuestionMeta(table, id, conn) {
+  const [rows] = await db(conn).execute(`SELECT is_true_false FROM ${table} WHERE id = ?`, [id]);
+  return rows[0] || null;
 }
 
 // ---------- marking ----------
@@ -342,5 +352,6 @@ setExamSessionFamilyIfMissing,
 setStudentSessionFamilyIfMissing,
 setExamSessionFamily,
 findStaleHeartbeatAttempts,
+findQuestionMeta,
 getHeartbeatSnapshot,
 };

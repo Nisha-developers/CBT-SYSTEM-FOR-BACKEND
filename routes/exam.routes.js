@@ -63,4 +63,8 @@ router.post(
   uploadQuestionImage,
   c.uploadImage
 );
+router.put('/:id/options', asAdmin, validate({ ...byExam, body: V.setOptions }), c.setOptions);
+router.post('/:id/passages', asAdmin, validate({ ...byExam, body: V.addPassage }), c.createPassage);
+router.put('/:id/passages/:passageUid', asAdmin, validate({ params: V.passageParams, body: V.updatePassage }), c.updatePassage);
+router.delete('/:id/passages/:passageUid', asAdmin, validate({ params: V.passageParams }), c.removePassage);
 module.exports = router;

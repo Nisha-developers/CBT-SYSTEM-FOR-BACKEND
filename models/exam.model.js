@@ -201,10 +201,81 @@ async function listScheduleForClass(classId, { dateFrom, dateTo, termId = null, 
     [...args(TYPES.OBJ), ...args(TYPES.THEORY)]);
   return rows;
 }
+async function insertPassage({ uid, examConfigId, title, body, isCompulsory, position }, conn) {
+  console.log(uid);
+  const [r] = await db(conn).execute(
+    `INSERT INTO obj_passages (uid, exam_config_id, title, body, is_compulsory, position)
+     VALUES (?,?,?,?,?,?)`,
+    [uid, examConfigId, title || null, body, isCompulsory ? 1 : 0, position || 0]);
+  return r.insertId;
+}
+async function listPassages(examConfigId, conn) {
+  const [rows] = await db(conn).query(
+    `SELECT id, uid, title, body, is_compulsory, position
+       FROM obj_passages WHERE exam_config_id = ? ORDER BY position, id`, [examConfigId]);
+  return rows;
+}
+async function findPassageByUid(examConfigId, uid, conn) {
+  const [rows] = await db(conn).execute(
+    `SELECT * FROM obj_passages WHERE exam_config_id = ? AND uid = ?`, [examConfigId, uid]);
+  return rows[0] || null;
+}
+async function updatePassage(id, { title, body, isCompulsory, position }, conn) {
+  await db(conn).execute(
+    `UPDATE obj_passages
+        SET title = COALESCE(?, title), body = COALESCE(?, body),
+            is_compulsory = COALESCE(?, is_compulsory), position = COALESCE(?, position)
+      WHERE id = ?`,
+    [title ?? null, body ?? null, isCompulsory == null ? null : (isCompulsory ? 1 : 0), position ?? null, id]);
+}
+async function passageHasQuestions(passageId, conn) {
+  const [rows] = await db(conn).execute(`SELECT COUNT(*) AS n FROM obj_questions WHERE passage_id = ?`, [passageId]);
+  return rows[0].n > 0;
+}
+async function removePassage(id, conn) {
+  await db(conn).execute(`DELETE FROM obj_passages WHERE id = ?`, [id]);
+}
+
+async function insertObjQuestion(q, conn) {
+  const [r] = await db(conn).execute(
+    `INSERT INTO obj_questions
+       (uid, question, passage, passage_id, is_true_false, position,
+        option_a, option_b, option_c, option_d, correct_option,
+        subject_kind, subject_id, class_id)
+     VALUES (?,?,NULL,?,?,?,?,?,?,?,?,?,?,?)`,
+    [q.uid, q.text, q.passageId || null, q.isTrueFalse ? 1 : 0, q.position || 0,
+     q.options.A, q.options.B, q.options.C || null, q.options.D || null,
+     q.correctOption, q.subjectKind, q.subjectId, q.classId]);
+  return r.insertId;
+}
+
+async function listObjQuestions(cfgId) {
+  const [rows] = await pool.query(
+    `SELECT q.uid, q.question, q.passage_id, q.is_true_false, q.position,
+            q.option_a, q.option_b, q.option_c, q.option_d, q.correct_option,
+            p.uid AS passage_uid, p.title AS passage_title, p.body AS passage_body,
+            p.is_compulsory AS passage_compulsory, p.position AS passage_position
+       FROM obj_questions q
+       JOIN exam_obj_questions l ON l.question_id = q.id
+       LEFT JOIN obj_passages p ON p.id = q.passage_id
+      WHERE l.exam_config_id = ?
+      ORDER BY p.position IS NULL, p.position, p.id, q.position, q.id`, [cfgId]);
+  return rows;
+}
+
+async function objQuestionPassageMap(cfgId, conn) {
+  const [rows] = await db(conn).query(
+    `SELECT q.id, q.passage_id FROM obj_questions q
+       JOIN exam_obj_questions l ON l.question_id = q.id
+      WHERE l.exam_config_id = ?`, [cfgId]);
+  return Object.fromEntries(rows.map(r => [r.id, r.passage_id]));
+}
+const setPassageMode   = (cfgId, on, conn) => db(conn).execute(`UPDATE exam_config_obj SET passage = ? WHERE exam_config_id = ?`, [on ? 1 : 0, cfgId]);
+const setTrueFalseMode = (cfgId, on, conn) => db(conn).execute(`UPDATE exam_config_obj SET true_or_false = ? WHERE exam_config_id = ?`, [on ? 1 : 0, cfgId]);
 
 module.exports = {
   listScheduleForClass, TYPES, selectConfig, findConfigByUid, findConfigById, listConfigs, listConfigsForClass, insertConfig, setOpen,
   removeConfig, findClassByUid, findSubjectIdByUid, lockClass, findPairedExamMark, listObjQuestions, listTheoryQuestions, questionIdsOf,
   insertObjQuestion, insertTheoryQuestion, linkObjQuestion, linkTheoryQuestion, findQuestionInExam,
-  removeQuestion, removeQuestions,
+  removeQuestion, removeQuestions,insertPassage, listPassages, findPassageByUid, updatePassage, passageHasQuestions, removePassage, objQuestionPassageMap, setPassageMode,setTrueFalseMode
 };

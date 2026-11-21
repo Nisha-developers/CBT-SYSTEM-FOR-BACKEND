@@ -48,8 +48,12 @@ const heartbeat = async (req, res) =>
   ok(res, await heartbeatService.recordHeartbeat(req.valid.params.attemptId, req.user));
 const resume = async (req, res) =>
   ok(res, await examRoomService.resumeCandidate(req.valid.params.attemptId, req.user, req.candidate));
+const setOptions    = async (req, res) => ok(res, { exam: await examService.setOptions(req.valid.params.id, req.valid.body, req.user) });
+const createPassage = async (req, res) => created(res, await examService.createPassage(req.valid.params.id, req.valid.body, req.user));
+const updatePassage = async (req, res) => ok(res, await examService.updatePassage(req.valid.params.id, req.valid.params.passageUid, req.valid.body, req.user));
+const removePassage = async (req, res) => { await examService.removePassage(req.valid.params.id, req.valid.params.passageUid, req.user); return message(res, 'Passage removed'); };
 module.exports = {
   list, create, getForAdmin, setOpen, remove, listQuestions, addQuestion, removeQuestion, importPreview, importConfirm,
   start, paper, saveAnswer, submit, heartbeat, control, releaseStudents,
-  roomAvailable, openRoom, roomSession,uploadImage, restore,pause,resume
+  roomAvailable, openRoom, roomSession,uploadImage, restore,pause,resume, setOptions,createPassage,updatePassage,removePassage
 };

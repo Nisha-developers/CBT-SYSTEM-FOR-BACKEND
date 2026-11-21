@@ -61,9 +61,12 @@ const htmlField = (label, max = 20000) =>
       { message: `${label} cannot be empty` }
     );
 
+
+
+
 const objQuestion = strict({
   text: htmlField('Question', 20000),
-  passage: htmlField('Passage', 20000).nullable().optional(),
+  isTrueFalse: z.boolean().optional(),
   options: strict({
     A: htmlField('Option A', 20000).default(''),
     B: htmlField('Option B', 20000).default(''),
@@ -85,8 +88,25 @@ const attemptParams = strict({ attemptId: uid });
 const answer = strict({ questionId: uid, answer: z.string().max(20000).regex(/^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/, 'Invalid characters') });
 const start = strict({ studentId: z.string().trim().min(1, 'Please enter your Student ID').max(50) });
 const roomOpen = strict({ examId });
+const setOptions = strict({
+  passage: z.boolean().optional(),
+  trueOrFalse: z.boolean().optional(),
+}).refine((v) => v.passage !== undefined || v.trueOrFalse !== undefined, { message: 'Provide passage and/or trueOrFalse' });
 
+const addPassage = strict({
+  title: z.string().max(255).optional(),
+  body: htmlField('Passage', 20000),
+  isCompulsory: z.boolean().optional(),
+  position: z.coerce.number().int().min(0).optional(),
+});
+const updatePassage = strict({
+  title: z.string().max(255).optional(),
+  body: htmlField('Passage', 20000).optional(),
+  isCompulsory: z.boolean().optional(),
+  position: z.coerce.number().int().min(0).optional(),
+});
+const passageParams = strict({ id: examId, passageUid: uid });
 module.exports = {
   examId, create, list, objQuestion, theoryQuestion, addQuestion, confirmImport, open,
-  examParams, questionParams, attemptParams, answer, start, releaseControl, roomOpen,
+  examParams, questionParams, attemptParams, answer, start, releaseControl, roomOpen, setOptions, addPassage, updatePassage, passageParams
 };

@@ -22,6 +22,59 @@ const shuffle = (arr) => {
   return a;
 };
 
+async function selectQuestions(examConfigId, displayCount, conn) {
+  const passages = await examModel.listPassages(examConfigId, conn);
+  const allIds = await examModel.questionIdsOf(TYPES.OBJ, examConfigId, conn);
+  const qMap = await examModel.objQuestionPassageMap(examConfigId, conn);
+
+  // Group question IDs by passage; collect standalone.
+  const byPassage = new Map();
+  const standalone = [];
+  for (const id of allIds) {
+    const p = qMap[id] ?? null;
+    if (p == null) standalone.push(id);
+    else {
+      if (!byPassage.has(p)) byPassage.set(p, []);
+      byPassage.get(p).push(id);
+    }
+  }
+
+  // Compulsory passages are always included as whole units.
+  const compulsoryUnits = [];
+  const optionalUnits = [];
+  for (const p of passages) {
+    const ids = byPassage.get(p.id) || [];
+    if (!ids.length) continue;                       // empty passage: skip
+    const unit = { kind: 'passage', ids };
+    if (p.is_compulsory) compulsoryUnits.push(unit);
+    else optionalUnits.push(unit);
+  }
+
+  // Standalone questions are individual units.
+  const standaloneUnits = standalone.map((id) => ({ kind: 'standalone', ids: [id] }));
+
+  // Start with compulsory passages (each counts as 1 unit).
+  const picked = [];
+  let unitsUsed = 0;
+  for (const unit of compulsoryUnits) {
+    picked.push(...unit.ids);
+    unitsUsed += 1;
+  }
+
+  // Shuffle the pool of optional passages + standalone questions.
+  const pool = shuffle([...optionalUnits, ...standaloneUnits]);
+
+  for (const unit of pool) {
+    if (unitsUsed >= displayCount) break;
+    // A passage unit always fits because it counts as 1 unit,
+    // regardless of how many questions it contains.
+    picked.push(...unit.ids);
+    unitsUsed += 1;
+  }
+
+  return picked;
+}
+
 const remainingSeconds = (attempt) => {
   if (attempt.timer_state === 'paused') {
     return Math.max(0, Number(attempt.remaining_seconds ?? 0));
@@ -153,7 +206,7 @@ async function start(
           startedAt: now, endsAt: new Date(now.getTime() + row.duration * 60000),
         }, conn);
         let ids = await examModel.questionIdsOf(t, row.exam_config_id, conn);
-        if (t.type === 'OBJ') ids = shuffle(ids).slice(0, row.question_display);   // each student gets a random subset
+if (t.type === 'OBJ') ids = await selectQuestions(row.exam_config_id, row.question_display, conn);// each student gets a random subset
         await attemptModel.insertQuestions(attemptId, ids, conn);
         await activityService.log({
           type: 'exam', activity: `${student.first_name} ${student.last_name} started "${row.title}"`,
@@ -233,18 +286,51 @@ async function paper(rawExamId, user) {
 
   const attempt = await attemptModel.find(student.id, t.type, row.exam_config_id);
   if (!attempt) throw forbidden('Please start the exam from the instructions page first.');
-  
   if (attempt.status === 'submitted') throw conflict('You have already submitted this exam.');
   if (timeIsUp(attempt)) await autoSubmit(attempt, row);
 
   let questions;
   if (t.type === 'OBJ') {
-    questions = (await attemptModel.objPaper(attempt.id)).map((q) => {
-      const options = { A: q.option_a, B: q.option_b };
-      if (q.option_c) options.C = q.option_c;
-      if (q.option_d) options.D = q.option_d;
-      return { id: q.uid, text: q.question, passage: q.passage, options };
-    });
+    const rows = await attemptModel.objPaper(attempt.id);
+    const byPassage = new Map();
+    const standalone = [];
+    for (const q of rows) {
+      if (q.passage_id) {
+        if (!byPassage.has(q.passage_id)) {
+          byPassage.set(q.passage_id, {
+            uid: q.passage_uid, title: q.passage_title || null, body: q.passage_body || '',
+            isCompulsory: !!q.passage_compulsory, position: q.passage_position ?? 0, questions: [],
+          });
+        }
+        byPassage.get(q.passage_id).questions.push(q);
+      } else {
+        standalone.push(q);
+      }
+    }
+    const passages = [...byPassage.values()].sort((a, b) => a.position - b.position);
+    const flat = [];
+    for (const p of passages) {
+      for (const q of p.questions) {
+        flat.push({
+          id: q.uid, text: q.question,
+          passageUid: p.uid, passageTitle: p.title, passageBody: p.body,
+          isTrueFalse: !!q.is_true_false,
+          options: q.is_true_false
+            ? { A: q.option_a || 'True', B: q.option_b || 'False' }
+            : { A: q.option_a, ...(q.option_b && { B: q.option_b }), ...(q.option_c && { C: q.option_c }), ...(q.option_d && { D: q.option_d }) },
+        });
+      }
+    }
+    for (const q of standalone) {
+      flat.push({
+        id: q.uid, text: q.question, passageUid: null,
+        isTrueFalse: !!q.is_true_false,
+        options: q.is_true_false
+          ? { A: q.option_a || 'True', B: q.option_b || 'False' }
+          : { A: q.option_a, ...(q.option_b && { B: q.option_b }), ...(q.option_c && { C: q.option_c }), ...(q.option_d && { D: q.option_d }) },
+      });
+    }
+    questions = flat;
   } else {
     questions = (await attemptModel.theoryPaper(attempt.id, row.exam_config_id)).map((q) => ({ id: q.uid, text: q.question }));
   }
@@ -258,7 +344,6 @@ async function paper(rawExamId, user) {
     attempt: await attemptPayload(attempt, student),
   };
 }
-
 // ---------- save an answer (every click / pause in typing) ----------
 async function saveAnswer(attemptUid, { questionId, answer }, user) {
   const attempt = await attemptModel.findByUidForStudent(attemptUid, user.id);
@@ -270,11 +355,15 @@ async function saveAnswer(attemptUid, { questionId, answer }, user) {
   const qId = await attemptModel.findQuestionInAttempt('obj_questions', attempt.id, questionId);
   if (!qId) throw notFound('That question is not part of your exam.');
 
-  const value = answer.trim().toUpperCase();
-  if (value && !['A', 'B', 'C', 'D'].includes(value)) throw unprocessable('Answer must be A, B, C or D');
-  if (!value.trim()) await attemptModel.deleteAnswer(attempt.id, qId);
+    const value = answer.trim().toUpperCase();
+  if (value) {
+    const qRow = await attemptModel.findQuestionMeta('obj_questions', qId);
+    const allowed = qRow?.is_true_false ? ['A', 'B'] : ['A', 'B', 'C', 'D'];
+    if (!allowed.includes(value)) throw unprocessable(`Answer must be ${allowed.join(', ')}`);
+  }
+  if (!value) await attemptModel.deleteAnswer(attempt.id, qId);
   else await attemptModel.upsertAnswer(attempt.id, qId, value);
   return { saved: true, remainingSeconds: remainingSeconds(attempt) };
 }
 
-module.exports = { available, start, paper, saveAnswer, submit };
+module.exports = { available, start, paper, saveAnswer, submit,selectQuestions };

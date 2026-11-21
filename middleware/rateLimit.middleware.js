@@ -1,43 +1,47 @@
-const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const { sha256 } = require('../utils/hash');
 const { readRefreshCookie } = require('../utils/cookies');
 
 const tooMany = (text) => ({ success: false, message: text });
 const base = { standardHeaders: true, legacyHeaders: false };
-const ip = (req) => ipKeyGenerator(req.ip);
+const clean = (v) => String(v || '').trim().toLowerCase().slice(0, 100);
 
-// Wrong-password attempts only (successful logins don't count). Keyed per ACCOUNT + IP, so one
-// student's typos can't lock out a whole school that shares a single public IP.
-const identity = (req) => String(req.body?.emailOrUsername || req.body?.admissionNumber || '').toLowerCase().slice(0, 100);
+// Limits are keyed on WHO is acting (the account / session), never on the IP address,
+// so a whole school sharing one public IP is never blocked because of one person.
+const loginIdentity = (req) => clean(req.body?.emailOrUsername || req.body?.admissionNumber);
 
+// Wrong-password attempts only (successful logins don't count), per account.
 const loginLimiter = rateLimit({
   ...base, windowMs: 15 * 60 * 1000, limit: 5, skipSuccessfulRequests: true,
-  keyGenerator: (req) => `${ip(req)}|${identity(req)}`,
-  message: tooMany('Too many failed attempts. Try again in 15 minutes.'),
+  skip: (req) => !loginIdentity(req),                       // an empty form is rejected by validation anyway
+  keyGenerator: (req) => `login|${loginIdentity(req)}`,
+  message: tooMany('Too many failed attempts for this account. Try again in 15 minutes.'),
 });
 
-// Broad backstop per IP against someone trying thousands of different accounts.
-const loginIpLimiter = rateLimit({
-  ...base, windowMs: 15 * 60 * 1000, limit: 300, skipSuccessfulRequests: true,
-  keyGenerator: ip, message: tooMany('Too many failed attempts from this network. Try again later.'),
-});
-
+// One-time school / first-admin set-up, limited per e-mail address being registered.
+const signupIdentity = (req) => clean(req.body?.email);
 const signupLimiter = rateLimit({
-  ...base, windowMs: 60 * 60 * 1000, limit: 10, keyGenerator: ip,
+  ...base, windowMs: 60 * 60 * 1000, limit: 10,
+  skip: (req) => !signupIdentity(req),
+  keyGenerator: (req) => `signup|${signupIdentity(req)}`,
   message: tooMany('Too many sign-up attempts. Try again later.'),
 });
 
-// Per session (hash of the cookie) — a healthy session refreshes about every 15 minutes.
+// Per session (hash of the refresh cookie). Visitors with no cookie are not counted:
+// they are rejected immediately and cost nothing.
 const refreshLimiter = rateLimit({
   ...base, windowMs: 15 * 60 * 1000, limit: 30,
-  keyGenerator: (req) => `${ip(req)}|${sha256(readRefreshCookie(req) || 'none').slice(0, 16)}`,
+  skip: (req) => !readRefreshCookie(req),
+  keyGenerator: (req) => `refresh|${sha256(readRefreshCookie(req)).slice(0, 16)}`,
   message: tooMany('Too many session refreshes. Please log in again.'),
 });
 
-// Question-import uploads are CPU heavy.
+// Question-import uploads are CPU heavy: limited per signed-in user.
 const uploadLimiter = rateLimit({
   ...base, windowMs: 60 * 60 * 1000, limit: 40,
-  keyGenerator: (req) => `u${req.user?.id || ip(req)}`, message: tooMany('Too many uploads. Try again later.'),
+  skip: (req) => !req.user?.id,
+  keyGenerator: (req) => `upload|${req.user.type}:${req.user.id}`,
+  message: tooMany('Too many uploads. Try again later.'),
 });
 
-module.exports = { loginLimiter, loginIpLimiter, signupLimiter, refreshLimiter, uploadLimiter };
+module.exports = { loginLimiter, signupLimiter, refreshLimiter, uploadLimiter };
