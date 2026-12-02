@@ -39,37 +39,33 @@ async function selectQuestions(examConfigId, displayCount, conn) {
     }
   }
 
-  // Compulsory passages are always included as whole units.
-  const compulsoryUnits = [];
+  // Compulsory passages: always included in full (they consume N slots each,
+  // where N = number of questions in the passage).
+  const compulsoryIds = [];
   const optionalUnits = [];
   for (const p of passages) {
     const ids = byPassage.get(p.id) || [];
-    if (!ids.length) continue;                       // empty passage: skip
-    const unit = { kind: 'passage', ids };
-    if (p.is_compulsory) compulsoryUnits.push(unit);
-    else optionalUnits.push(unit);
+    if (!ids.length) continue;
+    if (p.is_compulsory) compulsoryIds.push(...ids);
+    else optionalUnits.push({ kind: 'passage', ids });
   }
 
   // Standalone questions are individual units.
   const standaloneUnits = standalone.map((id) => ({ kind: 'standalone', ids: [id] }));
 
-  // Start with compulsory passages (each counts as 1 unit).
-  const picked = [];
-  let unitsUsed = 0;
-  for (const unit of compulsoryUnits) {
-    picked.push(...unit.ids);
-    unitsUsed += 1;
-  }
+  // Start with compulsory passages.
+  const picked = [...compulsoryIds];
+  let usedSlots = picked.length;                 // each question = 1 slot
 
-  // Shuffle the pool of optional passages + standalone questions.
+  // Shuffle optional passages + standalone questions.
   const pool = shuffle([...optionalUnits, ...standaloneUnits]);
 
   for (const unit of pool) {
-    if (unitsUsed >= displayCount) break;
-    // A passage unit always fits because it counts as 1 unit,
-    // regardless of how many questions it contains.
+    if (usedSlots >= displayCount) break;
+    // Passages must fit entirely; standalones are single.
+    if (usedSlots + unit.ids.length > displayCount) continue;
     picked.push(...unit.ids);
-    unitsUsed += 1;
+    usedSlots += unit.ids.length;
   }
 
   return picked;

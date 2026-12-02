@@ -44,6 +44,15 @@ async function findInfo(termId) {
   const [rows] = await pool.execute(`${TERM_JOIN} WHERE t.id = ?`, [termId]);
   return rows[0] || null;
 }
+// How much a session has been used: student records + exam setups.
+async function countSessionUse(sessionId) {
+  const [[row]] = await pool.execute(
+    `SELECT (SELECT COUNT(*) FROM student_enrolments WHERE academic_session_id = ?)
+          + (SELECT COUNT(*) FROM exam_config_obj e JOIN terms t ON t.id = e.term_id WHERE t.academic_session_id = ?)
+          + (SELECT COUNT(*) FROM exam_config_theory e JOIN terms t ON t.id = e.term_id WHERE t.academic_session_id = ?) AS n`,
+    [sessionId, sessionId, sessionId]);
+  return Number(row.n);
+}
 async function listSessionsWithTerms() {
   const [rows] = await pool.query(
     `SELECT s.id AS session_id, s.name AS session, t.id AS term_id, t.name AS term, t.is_current
@@ -54,5 +63,5 @@ async function listSessionsWithTerms() {
 
 module.exports = {
   findSessionId, insertSession, findTermId, insertTerm, setCurrent, findCurrent,
-  findByNames, findPreviousId, findInfo, listSessionsWithTerms,
+  findByNames, findPreviousId, findInfo, listSessionsWithTerms,countSessionUse
 };

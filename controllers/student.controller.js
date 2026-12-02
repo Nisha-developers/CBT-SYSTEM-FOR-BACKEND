@@ -9,9 +9,10 @@ const remove = async (req, res) => {
   await studentService.remove(req.valid.params.id, req.user);
   return message(res, 'Student removed');
 };
+const nextId = async (req, res) => ok(res, await studentService.nextId(req.valid.query.classArmId));
 const resetPassword = async (req, res) => {
   await studentService.resetPassword(req.valid.params.id, req.user);
   return message(res, "Password reset to the student's last name");
 };
 
-module.exports = { list, get, create, update, remove, resetPassword };
+module.exports = { list, get, create, update, remove, resetPassword, nextId };

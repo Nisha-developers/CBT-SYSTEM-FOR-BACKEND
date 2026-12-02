@@ -47,8 +47,12 @@ async function session(examId) {
   return { exam: examService.shape(row) };
 }
 async function startStudent({ examId, studentId }, examSession) {
-  const student = await studentModel.findForLogin(studentId.trim());
+    const student = await studentModel.findForLogin(studentId.trim());
+  if (!student && (await studentModel.hasOldStudentId(studentId))) {
+    throw badRequest('This Student ID has changed because a new session has started. Ask your school for your new Student ID.');
+  }
   if (!student) throw badRequest('That Student ID is invalid or is not eligible for this exam.');
+  if (student.status === 'graduated') throw badRequest('Graduated students cannot sit examinations.');
 
   // start() creates the attempt, or resumes it (paused time is restored) and
   // hands it to this operator session when it was started on another computer.

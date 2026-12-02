@@ -1,6 +1,7 @@
 const termModel = require('../models/term.model');
 const { TERM_NAMES } = require('../constants');
 const { notFound } = require('../utils/errors');
+const studentModel = require('../models/student.model');
 
 // Nigerian school calendar: Sep–Dec = 1st term, Jan–Apr = 2nd, May–Aug = 3rd.
 function defaultSessionAndTerm(now = new Date()) {
@@ -20,7 +21,13 @@ async function ensureTermId(sessionName, termName, conn) {
 async function setCurrentTerm(sessionName, termName, conn) {
   const termId = await ensureTermId(sessionName, termName, conn);
   await termModel.setCurrent(termId, conn);
+    // every active student has a class record for the session that is now current
+  await studentModel.enrolActiveInSession(await termModel.findSessionId(sessionName, conn), conn);
   return termId;
+}
+// A session nobody has used yet (no students recorded, no exams) can still be changed freely.
+async function sessionIsEmpty(sessionId) {
+  return (await termModel.countSessionUse(sessionId)) === 0;
 }
 
 const toTerm = (row) => ({ id: row.id, term: row.term, session: row.session, sessionId: row.session_id });
@@ -66,5 +73,5 @@ const getTermInfo = async (termId) => {
 
 module.exports = {
   defaultSessionAndTerm, setCurrentTerm, getCurrentTerm, resolveTerm, listSessions, getTermInfo,
-  findPreviousTermId: termModel.findPreviousId,
+  findPreviousTermId: termModel.findPreviousId, sessionIsEmpty,ensureTermId
 };

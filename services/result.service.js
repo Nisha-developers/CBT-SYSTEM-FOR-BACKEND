@@ -12,7 +12,8 @@ const { round1, round2 } = require('../utils/datetime');
 // ---------- core: one class, one term ----------
 // subject total = OBJ + theory;  average = mean of each subject's percentage
 async function termScores(classId, termId) {
-  const students = await studentModel.findByClass(classId);
+   // the roster is the class as it was in that term's session, not the class the students are in today
+  const students = await studentModel.findByClassInSession(classId, await resultModel.sessionIdOfTerm(termId));
   if (!students.length) return { students: [], subjects: [], totalStudents: 0 };
 
   const enrolled = new Set((await studentModel.enrolledPairs(students.map((s) => s.id))).map((p) => `${p.student_id}:${p.optional_subject_id}`));

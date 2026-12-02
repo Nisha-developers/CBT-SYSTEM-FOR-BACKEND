@@ -61,7 +61,9 @@ async function requestReset({ email, meta }) {
       resetUrl,
       ttlMinutes: TOKEN_TTL_MIN,
     });
+
   } catch (err) {
+    console.log(err);
     // Never fail the request if email delivery hiccups — token is already stored.
     console.error('Password reset email failed:', err.message);
   }

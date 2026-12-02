@@ -2,7 +2,7 @@ const pool = require('../config/db');
 
 async function studentCounts() {
   const [[row]] = await pool.query(
-    `SELECT COUNT(*) AS total, COALESCE(SUM(created_at >= DATE_FORMAT(NOW(), '%Y-%m-01')), 0) AS this_month FROM students`);
+    `SELECT COUNT(*) AS total, COALESCE(SUM(created_at >= DATE_FORMAT(NOW(), '%Y-%m-01')), 0) AS this_month FROM students WHERE status = 'active'`);
   return { total: Number(row.total), thisMonth: Number(row.this_month) };
 }
 

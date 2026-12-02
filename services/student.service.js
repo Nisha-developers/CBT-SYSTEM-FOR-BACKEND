@@ -8,6 +8,7 @@ const activityService = require('./activity.service');
 const scheduleService = require('./schedule.service');
 const termService = require('./term.service');
 const tokenService = require('./token.service');
+const { codePrefix } = require('../utils/studentCode');
 
 const defaultPassword = (lastName) => lastName.trim().toLowerCase();
 
@@ -65,6 +66,16 @@ async function resolveOptional(classArmId, uids, conn) {
   return ids;
 }
 
+// The next free Student ID for a class + arm in the current session, e.g. BET/SS2/A/2026-27/004
+async function nextId(classArmUid) {
+  const names = await studentModel.findClassArmNames(classArmUid);
+  if (!names) throw badRequest('That class/arm does not exist.');
+  const school = await schoolModel.findSchool();
+  const term = await termService.getCurrentTerm();
+  const prefix = codePrefix({ schoolName: school?.name, className: names.class_name, armName: names.arm_name, session: term.session });
+  const serial = (await studentModel.maxSerial(prefix)) + 1;
+  return { studentId: `${prefix}${String(serial).padStart(3, '0')}` };
+}
 async function create(body, actor) {
   const passwordHash = await hashPassword(defaultPassword(body.lastName));
   const uid = newUid();
@@ -82,6 +93,7 @@ async function create(body, actor) {
         gender: body.gender || null, classArmId: classArm.class_arm_id, passwordHash,
       }, conn);
       await studentModel.replaceOptionalSubjects(id, optionalIds, conn);
+            await studentModel.upsertEnrolment(id, (await termService.getCurrentTerm(conn)).sessionId, classArm.class_arm_id, conn);
       await activityService.log({
         adminId: actor.id, type: 'student',
         activity: `Added student ${body.firstName} ${body.lastName} to ${classArm.full_class_name}`, conn,
@@ -109,7 +121,8 @@ async function update(uid, body, actor) {
         gender: body.gender === undefined ? current.gender : body.gender,
         classArmId,
       }, conn);
-
+      // a corrected class applies to the current session's record too
+      await studentModel.upsertEnrolment(current.id, (await termService.getCurrentTerm(conn)).sessionId, classArmId, conn);
       if (body.optionalSubjectIds) {
         const optionalIds = await resolveOptional(classArm.class_arm_id, body.optionalSubjectIds, conn);
         await scheduleService.assertStudentTimetableClear({
@@ -149,4 +162,4 @@ async function resetPassword(uid, actor) {
   await activityService.log({ adminId: actor.id, type: 'student', activity: `Reset password for ${student.first_name} ${student.last_name}` });
 }
 
-module.exports = { list, getOne, create, update, remove, resetPassword };
+module.exports = { list, getOne, create, update, remove, resetPassword, nextId };

@@ -232,13 +232,18 @@ async function rename(what, uid, name, actor) {
 
 // ---------- current term / delete school ----------
 async function setAcademicTerm({ session, term }, actor) {
+  // Moving to another session moves students up a class, so it goes through "Start New Session".
+  // A session nobody has used yet can still be corrected here.
+  const current = await termService.getCurrentTerm();
+  if (current.session !== session && !(await termService.sessionIsEmpty(current.sessionId))) {
+    throw badRequest('A new session is started with "Start New Session" after the Third Term results are released. Terms can only be changed inside the current session.');
+  }
   await withTransaction(async (conn) => {
     await termService.setCurrentTerm(session, term, conn);
     await logSchool(conn, actor, `Set current term to ${term}, ${session}`);
   });
   return termService.getCurrentTerm();
 }
-
 // Wipes everything, sessions included. Super admin only, and the caller must type DELETE.
 async function deleteSchool(confirm, actor) {
   if (actor.role !== ROLES.SUPER_ADMIN) throw forbidden('Only a super admin can delete the school');

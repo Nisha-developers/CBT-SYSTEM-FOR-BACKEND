@@ -4,7 +4,7 @@ const db = (conn) => conn || pool;
 
 // Student + class/arm names in one row.
 const SELECT = `
-  SELECT s.id, s.uid, s.student_id, s.first_name, s.last_name, s.gender, s.class_arm_id, ca.class_id, s.password_changed,
+  SELECT s.id, s.uid, s.student_id, s.first_name, s.last_name, s.gender, s.status, s.class_arm_id, ca.class_id, s.password_changed,
          s.created_at, ca.uid AS class_arm_uid, ca.full_class_name, c.class_name, a.arm_name
     FROM students s
     JOIN class_arm ca ON ca.class_arm_id = s.class_arm_id
@@ -12,7 +12,7 @@ const SELECT = `
     JOIN arm a ON a.arm_id = ca.arm_id`;
 
 function buildFilter({ classArmUid, classUid, armUid, className, armName, search }) {
-  const where = [];
+  const where = ["s.status = 'active'"];   // graduates are managed from the Graduates screen
   const params = [];
   if (classArmUid) { where.push('ca.uid = ?'); params.push(classArmUid); }
   if (classUid) { where.push('c.uid = ?'); params.push(classUid); }
@@ -61,7 +61,12 @@ async function findForLogin(studentId) {
     [studentId.toLowerCase()]);
   return rows[0] || null;
 }
-
+// True when this ID was a student's ID before a promotion changed it.
+async function hasOldStudentId(code) {
+  const [rows] = await pool.execute(
+    'SELECT 1 AS ok FROM student_id_history WHERE LOWER(old_student_code) = ? LIMIT 1', [String(code).trim().toLowerCase()]);
+  return rows.length > 0;
+}
 async function findAuthById(id) {
   const [rows] = await pool.execute('SELECT id, uid, class_arm_id FROM students WHERE id = ?', [id]);
   return rows[0] || null;
@@ -93,6 +98,34 @@ async function findByClass(classId) {
        JOIN arm a ON a.arm_id = ca.arm_id
       WHERE ca.class_id = ? ORDER BY a.arm_id, s.last_name, s.first_name`, [classId]);
   return rows;
+}
+
+// Students who were in a class during one session (reads the enrolment record, so past sessions stay correct).
+async function findByClassInSession(classId, sessionId) {
+  const [rows] = await pool.execute(
+    `SELECT s.id, s.uid, s.student_id, s.first_name, s.last_name, s.gender, en.class_arm_id, a.arm_name
+       FROM student_enrolments en
+       JOIN students s ON s.id = en.student_id
+       JOIN class_arm ca ON ca.class_arm_id = en.class_arm_id
+       JOIN arm a ON a.arm_id = ca.arm_id
+      WHERE en.academic_session_id = ? AND ca.class_id = ?
+      ORDER BY a.arm_id, s.last_name, s.first_name`, [sessionId, classId]);
+  return rows;
+}
+
+// Record (or correct) the class + arm a student is in for a session.
+async function upsertEnrolment(studentId, sessionId, classArmId, conn) {
+  await db(conn).execute(
+    `INSERT INTO student_enrolments (student_id, academic_session_id, class_arm_id) VALUES (?, ?, ?)
+     ON DUPLICATE KEY UPDATE class_arm_id = VALUES(class_arm_id)`, [studentId, sessionId, classArmId]);
+}
+
+// When a session becomes the current one, every active student who has no record for it yet
+// keeps the class they are in now.
+async function enrolActiveInSession(sessionId, conn) {
+  await db(conn).execute(
+    `INSERT IGNORE INTO student_enrolments (student_id, academic_session_id, class_arm_id)
+     SELECT s.id, ?, s.class_arm_id FROM students s WHERE s.status = 'active'`, [sessionId]);
 }
 
 async function insert({ uid, studentId, firstName, lastName, gender, classArmId, passwordHash }, conn) {
@@ -182,9 +215,25 @@ async function replaceOptionalSubjects(studentId, optionalIds, conn) {
     await c.execute('INSERT INTO student_optional_subjects (student_id, optional_subject_id) VALUES (?, ?)', [studentId, id]);
   }
 }
+// Class + arm names for an arm's public id (used to build the next Student ID).
+async function findClassArmNames(classArmUid) {
+  const [rows] = await pool.execute(
+    `SELECT c.class_name, a.arm_name FROM class_arm ca
+       JOIN class c ON c.class_id = ca.class_id JOIN arm a ON a.arm_id = ca.arm_id WHERE ca.uid = ? LIMIT 1`, [classArmUid]);
+  return rows[0] || null;
+}
+
+// The biggest serial number already used under an ID prefix such as BET/SS2/A/2026-27/
+async function maxSerial(prefix) {
+  const like = `${prefix.replace(/[\\%_]/g, '\\$&')}%`;
+  const [[row]] = await pool.execute(
+    "SELECT MAX(CAST(SUBSTRING_INDEX(student_id, '/', -1) AS UNSIGNED)) AS m FROM students WHERE student_id LIKE ?", [like]);
+  return Number(row.m || 0);
+}
 
 module.exports = {
   list, count, findByUid, findById, findForLogin, findAuthById, findAuthByUid, findCredentials, findBasicByUid,
   findByClass, insert, update, remove, updatePassword,
   countStudentsTakingExamPair, optionalSubjectsOf, enrolledOptionalUids, enrolledPairs, resolveOptionalIds, replaceOptionalSubjects,
+     findByClassInSession, upsertEnrolment, enrolActiveInSession, hasOldStudentId,findClassArmNames, maxSerial
 };

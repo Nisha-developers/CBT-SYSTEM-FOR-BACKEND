@@ -5,7 +5,7 @@ const scheduleService = require('./schedule.service');
 const activityService = require('./activity.service');
 const TYPES = require('../constants/examTypes');
 const { newUid } = require('../utils/uid');
-const { badRequest, notFound, conflict, unprocessable } = require('../utils/errors');
+const { badRequest, notFound, conflict, unprocessable, forbidden } = require('../utils/errors');
 const { withTransaction } = require('../utils/transaction');
 const { fmtDate, hhmm, schoolInstant } = require('../utils/datetime');
 const V = require('../validations/exam.validation');
@@ -110,7 +110,7 @@ async function listQuestions(rawId) {
   return (await examModel.listTheoryQuestions(row.exam_config_id)).map((q) => ({ id: q.uid, text: q.question }));
 }
 
-async function getForAdmin(rawId) {
+async function getForAdmin(rawId, actor) {
   const { t, row } = await loadRow(rawId);
   const base = { ...shape(row), questions: await listQuestions(rawId) };
   if (t.type === 'OBJ') base.passages = await examModel.listPassages(row.exam_config_id);
@@ -123,6 +123,7 @@ async function create(input, actor) {
   if (!schoolClass) throw badRequest('That class does not exist.');
   const subjectId = await examModel.findSubjectIdByUid(input.subjectKind, input.subjectId);
   if (!subjectId) throw badRequest('That subject does not exist.');
+  if (actor?.role !== 'super_admin' && input?.openExam === true)throw forbidden('This action is restricted.');
   if (!(await schoolModel.isSubjectOffered(input.subjectKind, subjectId, schoolClass.class_id))) {
     throw badRequest(`That subject is not offered in ${schoolClass.class_name}.`);
   }

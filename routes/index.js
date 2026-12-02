@@ -8,5 +8,6 @@ router.use('/exams', require('./exam.routes'));
 router.use('/results', require('./result.routes'));
 router.use('/dashboard', require('./dashboard.routes'));
 router.use('/activities', require('./activity.routes'));
+router.use('/promotion', require('./promotion.routes'));
 
 module.exports = router;

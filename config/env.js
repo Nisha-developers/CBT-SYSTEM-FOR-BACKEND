@@ -35,6 +35,8 @@ const schema = z.object({
   APP_URL: z.string().url().default('http://localhost:5000'),
 
   SCHOOL_TZ_OFFSET: z.string().regex(/^[+-]\d{2}:\d{2}$/).default('+01:00'),
+    // Rehearsal only: pretend today is this date (YYYY-MM-DD) when starting a new session. Ignored in production.
+  PROMOTION_TEST_DATE: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   ANTHROPIC_API_KEY: z.string().optional(),
   ANTHROPIC_MODEL: z.string().default('claude-sonnet-5-5'),
     OPENROUTER_API_KEY: z.string().optional(),

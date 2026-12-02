@@ -23,6 +23,7 @@ const publicStudent = (s) => ({
   lastName: s.last_name,
   fullName: `${s.first_name} ${s.last_name}`,
   gender: s.gender,
+  status: s.status || 'active',
   class: s.class_name,
   arm: s.arm_name,
   classArmId: s.class_arm_uid,
@@ -88,6 +89,9 @@ async function studentLogin({ admissionNumber, password }, meta) {
     valid = await comparePassword(attempt, student.password_hash);
   } else {
     valid = await compareDummy(password);
+  }
+   if (!student && (await studentModel.hasOldStudentId(admissionNumber))) {
+    throw unauthorized('This Student ID has changed because a new session has started. Ask your school for your new Student ID.');
   }
   if (!student || !valid) throw unauthorized(BAD_LOGIN);
 

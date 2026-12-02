@@ -9,7 +9,7 @@ const heartbeatService = require('../services/attemptHeartbeat.service');
 // ---- admin ----
 const list = async (req, res) => ok(res, { exams: await examService.list(req.valid.query) });
 const create = async (req, res) => created(res, { exam: await examService.create(req.valid.body, req.user) });
-const getForAdmin = async (req, res) => ok(res, { exam: await examService.getForAdmin(req.valid.params.id) });
+const getForAdmin = async (req, res) => ok(res, { exam: await examService.getForAdmin(req.valid.params.id, req.user) });
 const setOpen = async (req, res) => ok(res, { exam: await examService.setOpen(req.valid.params.id, req.valid.body.open, req.user) });
 const remove = async (req, res) => {
   await examService.remove(req.valid.params.id, req.user);

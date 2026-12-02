@@ -22,4 +22,6 @@ const list = strict({
   limit: pageSize(500, 10),
 });
 
-module.exports = { create, update, list };
+const nextId = strict({ classArmId: uid });
+
+module.exports = { create, update, list, nextId };

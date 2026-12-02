@@ -18,6 +18,10 @@ async function findClassByUid(uid) {
   const [rows] = await pool.execute('SELECT class_id, uid, class_name FROM class WHERE uid = ?', [uid]);
   return rows[0] || null;
 }
+async function sessionIdOfTerm(termId) {
+  const [rows] = await pool.execute('SELECT academic_session_id FROM terms WHERE id = ?', [termId]);
+  return rows[0]?.academic_session_id || null;
+}
 
 // ---------- raw data for the class sheet ----------
 async function examConfigsFor(t, classId, termId) {
@@ -62,18 +66,21 @@ async function theorySheetRows(cfg) {
   const [rows] = await pool.query(
     `SELECT s.id, s.uid, s.student_id, s.first_name, s.last_name,
             at.status AS attempt_status, rt.score, rt.remarks
-       FROM students s
-      JOIN class_arm ca ON ca.class_arm_id = s.class_arm_id
-      JOIN ${subjectJunction} sj ON sj.subject_id = ? AND sj.class_arm_id = s.class_arm_id
+             FROM students s
+      JOIN student_enrolments en ON en.student_id = s.id
+           AND en.academic_session_id = (SELECT academic_session_id FROM terms WHERE id = ?)
+      JOIN class_arm ca ON ca.class_arm_id = en.class_arm_id
+      JOIN ${subjectJunction} sj ON sj.subject_id = ? AND sj.class_arm_id = en.class_arm_id
        LEFT JOIN exam_attempts at ON at.student_id = s.id AND at.exam_type = 'THEORY' AND at.exam_config_id = ?
        LEFT JOIN results_theory rt ON rt.student_id = s.id AND rt.exam_config_id = ?
        LEFT JOIN student_optional_subjects sos
               ON sos.student_id = s.id AND ? = 'optional' AND sos.optional_subject_id = ?
       WHERE ca.class_id = ? AND (? = 'compulsory' OR sos.student_id IS NOT NULL)
       ORDER BY s.last_name, s.first_name`,
-    [cfg.subject_id, cfg.exam_config_id, cfg.exam_config_id, cfg.subject_kind, cfg.subject_id, cfg.class_id, cfg.subject_kind]);
+       [cfg.term_id, cfg.subject_id, cfg.exam_config_id, cfg.exam_config_id, cfg.subject_kind, cfg.subject_id, cfg.class_id, cfg.subject_kind]);
   return rows;
 }
+
 
 const upsertTheoryResult = ({ studentId, cfgId, score, remarks, adminId }) => pool.execute(
   `INSERT INTO results_theory (student_id, exam_config_id, score, remarks, recorded_by) VALUES (?, ?, ?, ?, ?)
@@ -108,7 +115,8 @@ async function maxMarkFor({ session, term, subject, studentId }) {
       LEFT JOIN subjects su ON e.subject_kind = 'compulsory' AND su.id = e.subject_id
       LEFT JOIN optional_subjects os ON e.subject_kind = 'optional' AND os.id = e.subject_id
      WHERE s.name = ? AND t.name = ? AND COALESCE(su.subject_name, os.subject_name) = ?
-       AND e.class_id = (SELECT ca.class_id FROM students st JOIN class_arm ca ON ca.class_arm_id = st.class_arm_id WHERE st.id = ?))`;
+             AND e.class_id = (SELECT ca.class_id FROM student_enrolments en JOIN class_arm ca ON ca.class_arm_id = en.class_arm_id
+                          WHERE en.student_id = ? AND en.academic_session_id = s.id))`;
   const [rows] = await pool.query(
     `SELECT ${part('exam_config_obj', 'e.percentage_marks')} + ${part('exam_config_theory', 'e.percentage_marks')} AS total`,
     [session, term, subject, studentId, session, term, subject, studentId]);
@@ -176,5 +184,5 @@ async function findSubmittedTheoryByStudent(studentId, cfgId ) {
 module.exports = {
   findClasses, findClassByUid, examConfigsFor, scoresFor, releasedClassIds, isReleased, upsertRelease,
   deleteRelease, theorySheetRows, upsertTheoryResult, historyPairs, termAndClassName,
-  maxMarkFor, findReview, upsertReview, reviewsOfStudent,findSubmittedTheoryByStudent
+  maxMarkFor, findReview, upsertReview, reviewsOfStudent,findSubmittedTheoryByStudent, sessionIdOfTerm
 };
