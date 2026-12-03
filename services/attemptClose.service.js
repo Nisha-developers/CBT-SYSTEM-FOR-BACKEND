@@ -16,10 +16,6 @@ async function finalise(conn, attempt, row) {
   if (attempt.exam_type === 'OBJ') {
     const correct = await attemptModel.countCorrect(attempt.id, conn);
     const score = round2(correct / Number(row.question_display) * Number(row.percentage_marks));
-    console.log(correct);
-    console.log(row.question_display)
-    console.log(score);
-
     await attemptModel.upsertObjResult(attempt.student_id, attempt.exam_config_id, score, conn);
   }
   await attemptModel.markSubmitted(attempt.id, conn);

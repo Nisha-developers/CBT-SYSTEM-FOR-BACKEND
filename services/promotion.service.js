@@ -424,10 +424,10 @@ async function removeShuffle({ classUid }, actor, opts) {
 // ---------- start the new session (cannot be undone) ----------
 async function startNewSession({ confirm, planHash }, actor, opts = {}) {
   if (confirm !== 'PROMOTE') throw badRequest('Type PROMOTE to confirm.');
-  const s = await computeState(opts);
+  if (!planHash) throw badRequest('Review the session plan again before starting.');
+  let s = await computeState(opts);
   if (!s.canStart) throw new HttpError(409, `A new session cannot be started yet: ${s.blockers[0].message}`, s.blockers);
-  // the screen sends the fingerprint of the plan the Super Admin looked at; if anything changed since, stop
-  if (planHash && planHash !== s.planHash) {
+  if (planHash !== s.planHash) {
     throw new HttpError(409, 'The plan changed since you reviewed it. Please look at the Start New Session tab again.');
   }
 
@@ -441,6 +441,18 @@ async function startNewSession({ confirm, planHash }, actor, opts = {}) {
 
   try {
     return await withTransaction(async (conn) => {
+      await promotionModel.lockPromotionState(s.current.sessionId, conn);
+
+      // Recheck everything while the promotion state is locked. This prevents a
+      // plan becoming stale between the review and the irreversible write.
+      s = await computeState(opts);
+      if (!s.canStart) {
+        throw new HttpError(409, `A new session cannot be started yet: ${s.blockers[0].message}`, s.blockers);
+      }
+      if (planHash !== s.planHash) {
+        throw new HttpError(409, 'The plan changed since you reviewed it. Please look at the Start New Session tab again.');
+      }
+
       const nextTermId = await termService.ensureTermId(s.nextSession, 'First Term', conn);
       const nextSessionId = await termModel.findSessionId(s.nextSession, conn);
       const batchId = await promotionModel.insertBatch(s.current.sessionId, nextSessionId, actor.id, conn);

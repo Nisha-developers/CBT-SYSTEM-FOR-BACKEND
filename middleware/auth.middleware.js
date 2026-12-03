@@ -90,8 +90,6 @@ async function authenticateBoundExamToken(req, tokenType) {
   }
 
   if (payload.type !== tokenType || !payload.fid || !(await refreshTokenModel.isFamilyActive(payload.fid))) {
-    console.log(payload.type)
-    console.log(tokenType);
     throw unauthorized('This exam session is no longer valid.');
   }
   return payload;

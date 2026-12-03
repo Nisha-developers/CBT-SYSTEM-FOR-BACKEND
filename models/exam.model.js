@@ -202,7 +202,6 @@ async function listScheduleForClass(classId, { dateFrom, dateTo, termId = null, 
   return rows;
 }
 async function insertPassage({ uid, examConfigId, title, body, isCompulsory, position }, conn) {
-  console.log(uid);
   const [r] = await db(conn).execute(
     `INSERT INTO obj_passages (uid, exam_config_id, title, body, is_compulsory, position)
      VALUES (?,?,?,?,?,?)`,

@@ -2,6 +2,44 @@ const pool = require('../config/db');
 
 const db = (conn) => conn || pool;
 
+async function lockPromotionState(sessionId, conn) {
+  await conn.execute('SELECT id FROM academic_sessions WHERE id = ? FOR UPDATE', [sessionId]);
+  await conn.execute(
+    'SELECT id FROM terms WHERE academic_session_id = ? ORDER BY id FOR UPDATE',
+    [sessionId]
+  );
+  await conn.execute(
+    'SELECT id FROM promotion_batches WHERE from_session_id = ? OR to_session_id = ? ORDER BY id FOR UPDATE',
+    [sessionId, sessionId]
+  );
+  await conn.execute(
+    'SELECT id FROM student_enrolments WHERE academic_session_id = ? ORDER BY id FOR UPDATE',
+    [sessionId]
+  );
+  await conn.execute("SELECT id FROM students WHERE status = 'active' ORDER BY id FOR UPDATE");
+  await conn.execute('SELECT class_id FROM class ORDER BY class_id FOR UPDATE');
+  await conn.execute('SELECT class_arm_id FROM class_arm ORDER BY class_arm_id FOR UPDATE');
+  await conn.execute('SELECT arm_id FROM arm ORDER BY arm_id FOR UPDATE');
+  await conn.execute(
+    "SELECT id FROM exam_attempts WHERE status = 'in_progress' ORDER BY id FOR UPDATE"
+  );
+  await conn.execute(
+    'SELECT 1 FROM promotion_decisions WHERE academic_session_id = ? FOR UPDATE',
+    [sessionId]
+  );
+  await conn.execute(
+    'SELECT 1 FROM third_term_exemptions WHERE academic_session_id = ? FOR UPDATE',
+    [sessionId]
+  );
+  await conn.execute(
+    'SELECT 1 FROM promotion_shuffles WHERE academic_session_id = ? FOR UPDATE',
+    [sessionId]
+  );
+  await conn.execute('SELECT id FROM result_releases ORDER BY id FOR UPDATE');
+  await conn.execute('SELECT id FROM results_obj ORDER BY id FOR UPDATE');
+  await conn.execute('SELECT id FROM results_theory ORDER BY id FOR UPDATE');
+}
+
 // ---------- classes ----------
 async function listClasses() {
   const [rows] = await pool.query(
@@ -208,7 +246,7 @@ async function deleteGraduates(uids, conn) {
 }
 
 module.exports = {
-  listClasses, setClassOrder, listClassArms, enrolledActiveStudents, countActiveWithoutEnrolment, countEnrolments,
+  lockPromotionState, listClasses, setClassOrder, listClassArms, enrolledActiveStudents, countActiveWithoutEnrolment, countEnrolments,
   termsOfSession, countInProgressAttempts, findBatchFrom, latestBatch,
   listExemptions, upsertExemption, deleteExemption, listDecisions, upsertDecision, deleteDecision,
   allStudentCodes, insertBatch, finishBatch, moveStudent, markGraduated, clearOptional, insertEnrolment,

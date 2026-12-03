@@ -142,8 +142,15 @@ describe('starting the new session', () => {
   it('needs the word PROMOTE', async () => {
     await assert.rejects(() => promo.startNewSession({ confirm: 'yes' }, actor, at(now)), /PROMOTE/);
   });
+  it('refuses a stale reviewed plan', async () => {
+    await assert.rejects(
+      () => promo.startNewSession({ confirm: 'PROMOTE', planHash: '0000000000000000000000000000000000000000' }, actor, at(now)),
+      /plan changed|Review/
+    );
+  });
   it('moves everyone as planned', async () => {
-    res = await promo.startNewSession({ confirm: 'PROMOTE' }, actor, at(now));
+    const statusBeforeStart = await promo.status(at(now));
+    res = await promo.startNewSession({ confirm: 'PROMOTE', planHash: statusBeforeStart.planHash }, actor, at(now));
     assert.deepEqual([res.promoted, res.repeated, res.graduated], [4, 1, 2]);
     const [A, B, K, C, D, E] = await Promise.all([ids.ada, ids.bola, ids.kemi, ids.chi, ids.dayo, ids.eze].map(row));
     assert.deepEqual([A.cls, A.arm], ['SS1', 'A']);       // passed

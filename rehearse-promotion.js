@@ -102,7 +102,7 @@ async function makeReady() {
   const beforeIds = (await q('SELECT id, student_id FROM students')).length;
   const admin = (await q("SELECT id FROM admin WHERE role = 'super_admin' LIMIT 1"))[0];
   console.log('\nRunning the promotion...');
-  const res = await promo.startNewSession({ confirm: 'PROMOTE' }, { id: admin?.id || null });
+  const res = await promo.startNewSession({ confirm: 'PROMOTE', planHash: st.planHash }, { id: admin?.id || null });
   console.log(`  ${res.promoted} promoted, ${res.repeated} repeating, ${res.graduated} graduated -> ${res.toSession}`);
 
   const checks = [];
