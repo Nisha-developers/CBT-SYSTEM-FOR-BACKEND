@@ -1,5 +1,6 @@
 const activityModel = require('../models/activity.model');
 const { dayLabel, timeAgo } = require('../utils/datetime');
+const { ROLES } = require('../constants');
 
 /**
  * Record an action. Never throws — an audit-log failure must not break the real action.
@@ -24,10 +25,12 @@ const shape = (row) => ({
   createdAt: row.created_at,
 });
 
-async function list({ adminId = null, limit = 30, offset = 0 } = {}) {
+async function list({ role = null, adminId = null, limit = 30, offset = 0 } = {}) {
+  const excludeSuperAdmin = role !== ROLES.SUPER_ADMIN;
+  const filter = { adminId, excludeSuperAdmin };
   const [rows, total] = await Promise.all([
-    activityModel.list({ adminId, limit, offset }),
-    activityModel.count(adminId),
+    activityModel.list({ ...filter, limit, offset }),
+    activityModel.count(filter),
   ]);
   return { activities: rows.map(shape), total, hasMore: offset + rows.length < total };
 }

@@ -8,20 +8,34 @@ async function insert({ adminId, type, activity, description }, conn) {
     [adminId || null, type, activity, description || null]);
 }
 
-async function list({ adminId, limit, offset }) {
-  const where = adminId ? 'WHERE a.admin_id = ?' : '';
-  const params = adminId ? [adminId, limit, offset] : [limit, offset];
+function filters({ adminId, excludeSuperAdmin }) {
+  const conditions = [];
+  const params = [];
+  if (adminId) {
+    conditions.push('a.admin_id = ?');
+    params.push(adminId);
+  }
+  if (excludeSuperAdmin) conditions.push("(ad.role IS NULL OR ad.role <> 'super_admin')");
+  return {
+    where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '',
+    params,
+  };
+}
+
+async function list({ adminId, excludeSuperAdmin = false, limit, offset }) {
+  const { where, params } = filters({ adminId, excludeSuperAdmin });
   const [rows] = await pool.query(
     `SELECT a.id, a.type, a.activity, a.description, a.created_at, ad.full_name AS admin_name
        FROM activities a LEFT JOIN admin ad ON ad.id = a.admin_id
-       ${where} ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?`, params);
+       ${where} ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?`, [...params, limit, offset]);
   return rows;
 }
 
-async function count(adminId) {
-  const [rows] = adminId
-    ? await pool.query('SELECT COUNT(*) AS c FROM activities WHERE admin_id = ?', [adminId])
-    : await pool.query('SELECT COUNT(*) AS c FROM activities');
+async function count({ adminId, excludeSuperAdmin = false } = {}) {
+  const { where, params } = filters({ adminId, excludeSuperAdmin });
+  const [rows] = await pool.query(
+    `SELECT COUNT(*) AS c FROM activities a LEFT JOIN admin ad ON ad.id = a.admin_id ${where}`,
+    params);
   return rows[0].c;
 }
 

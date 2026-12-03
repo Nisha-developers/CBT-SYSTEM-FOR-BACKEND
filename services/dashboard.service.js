@@ -28,12 +28,12 @@ async function performance(termId) {
   };
 }
 
-async function overview() {
+async function overview({ role } = {}) {
   const term = await termService.getCurrentTerm();
   const [students, subjectCount, exams, perf, previousId, recent] = await Promise.all([
     dashboardModel.studentCounts(), dashboardModel.subjectCount(),
     examService.list({ term: 'current' }), performance(term.id),
-    termService.findPreviousTermId(term.id), activityService.list({ limit: 5 }),
+    termService.findPreviousTermId(term.id), activityService.list({ limit: 5, role }),
   ]);
   const previous = previousId ? await performance(previousId) : null;
   const change = perf.overall !== null && previous?.overall != null ? round1(perf.overall - previous.overall) : null;
