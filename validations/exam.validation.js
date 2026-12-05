@@ -86,8 +86,10 @@ const examParams = strict({ id: examId });
 const questionParams = strict({ id: examId, questionId: uid });
 const attemptParams = strict({ attemptId: uid });
 const answer = strict({ questionId: uid, answer: z.string().max(20000).regex(/^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/, 'Invalid characters') });
-const start = strict({ studentId: z.string().trim().min(1, 'Please enter your Student ID').max(50) });
-const roomOpen = strict({ examId });
+const studentId = z.string().trim().min(1, 'Please enter your Student ID').max(50);
+const roomStudent = strict({ studentId });
+const start = strict({});
+const roomOpen = strict({ examId, studentId });
 const setOptions = strict({
   passage: z.boolean().optional(),
   trueOrFalse: z.boolean().optional(),
@@ -108,5 +110,5 @@ const updatePassage = strict({
 const passageParams = strict({ id: examId, passageUid: uid });
 module.exports = {
   examId, create, list, objQuestion, theoryQuestion, addQuestion, confirmImport, open,
-  examParams, questionParams, attemptParams, answer, start, releaseControl, roomOpen, setOptions, addPassage, updatePassage, passageParams
+  examParams, questionParams, attemptParams, answer, start, releaseControl, roomStudent, roomOpen, setOptions, addPassage, updatePassage, passageParams
 };

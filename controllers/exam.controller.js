@@ -27,8 +27,12 @@ const importConfirm = async (req, res) => created(res, await examService.addQues
 // ---- admin: exam control (who is in exam mode, and the OK button) ----
 const control = async (req, res) => ok(res, await examControlService.list());
 const releaseStudents = async (req, res) => ok(res, await examControlService.release(req.valid.body.attemptIds, req.user));
-const roomAvailable = async (req, res) => ok(res, { exams: await examRoomService.available() });
-const openRoom = async (req, res) => ok(res, await examRoomService.open(req.valid.body.examId, req.user));
+const roomAvailable = async (req, res) => ok(res, await examRoomService.availableForStudent(req.valid.body.studentId));
+const openRoom = async (req, res) => ok(res, await examRoomService.open(
+  req.valid.body.examId,
+  req.user,
+  req.valid.body.studentId
+));
 const roomSession = async (req, res) => ok(res, await examRoomService.session(req.examSession.examId));
 
 const restore = async (req, res) =>
@@ -40,7 +44,6 @@ const saveAnswer = async (req, res) => ok(res, await attemptService.saveAnswer(r
 const submit = async (req, res) => ok(res, await attemptService.submit(req.valid.params.attemptId, req.user));
 const start = async (req, res) => ok(res, await examRoomService.startStudent({
   examId: req.valid.params.id,
-  studentId: req.valid.body.studentId,
 }, req.examSession));
 const pause = async (req, res) =>
   ok(res, await heartbeatService.pauseAttempt(req.valid.params.attemptId, req.user));

@@ -3,15 +3,15 @@ const c = require('../controllers/exam.controller');
 const V = require('../validations/exam.validation');
 const { validate } = require('../middleware/validate.middleware');
 const {
-  asAdmin,   asStudentExamIdentity, asExamOperator, asExamSession, asExamCandidate,asStudent,
+  asAdmin, asExamSession, asExamCandidate, asStudent,
 } = require('../middleware/auth.middleware');
 const { uploadLimiter } = require('../middleware/rateLimit.middleware');
 const { uploadSingle,  uploadQuestionImage } = require('../middleware/upload.middleware');
 
 
 // ---- restricted exam room and candidate attempt ----
-router.get('/room/available', asExamOperator, c.roomAvailable);
-router.post('/room/open', asExamOperator, validate({ body: V.roomOpen }), c.openRoom);
+router.post('/room/available', asAdmin, validate({ body: V.roomStudent }), c.roomAvailable);
+router.post('/room/open', asAdmin, validate({ body: V.roomOpen }), c.openRoom);
 router.post('/attempts/restore', asStudent, c.restore);
 router.get('/room/session', asExamSession, c.roomSession);
 router.get('/control', asAdmin, c.control);

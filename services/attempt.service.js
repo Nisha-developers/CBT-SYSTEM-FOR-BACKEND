@@ -110,6 +110,7 @@ async function available(user) {
       out.push({
         id: exam.id, title: exam.title, type: exam.type, typeLabel: exam.type === 'OBJ' ? 'Objectives' : 'Theory',
         subject: exam.subject, class: exam.class, status: exam.status,
+        duration: exam.duration, instructions: exam.instructions, percentageMark: exam.percentageMark,
         durationMinutes: exam.durationMinutes,
         ...(exam.type === 'OBJ' ? { totalQuestions: exam.questionsToDisplay } : {}),
         date: exam.date, time: exam.time, startsAt: exam.startsAt, attemptStatus: attemptOf[row.exam_config_id] || 'none',

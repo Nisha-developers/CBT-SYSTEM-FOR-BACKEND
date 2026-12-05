@@ -7,6 +7,7 @@ const mysql = require('mysql2/promise');
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++; console.log('  ✗ FAIL:', m); } };
 let examOperatorToken;
+let examAdminToken;
 async function call(method, path, { token, body, form, jar, headers: extra } = {}) {
   const headers = { ...(extra || {}) };
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -24,15 +25,15 @@ async function call(method, path, { token, body, form, jar, headers: extra } = {
   let j = {}; try { j = await r.json(); } catch {}
   return { s: r.status, setCookies, ...j };
 }
-async function openExam(examId, token = examOperatorToken) {
-  return call('POST', '/exams/room/open', { token, body: { examId } });
+async function openExam(examId, studentId, token = examAdminToken) {
+  return call('POST', '/exams/room/open', { token, body: { examId, studentId } });
 }
-async function startCandidate(examId, studentId, token = examOperatorToken) {
-  const opened = await openExam(examId, token);
+async function startCandidate(examId, studentId, token = examAdminToken) {
+  const opened = await openExam(examId, studentId, token);
   if (opened.s !== 200) return opened;
   return call('POST', `/exams/${examId}/start`, {
     token: opened.examAccessToken,
-    body: { studentId },
+    body: {},
   });
 }
 (async () => {
@@ -55,7 +56,7 @@ async function startCandidate(examId, studentId, token = examOperatorToken) {
 
   console.log('AUTH');
   r = await call('POST', '/auth/admin/signup', { body: { fullName: 'Nisha Admin', email: 'N@Test.edu', username: 'nisha', password: 'password123' } });
-  ok(r.s === 201 && r.user.role === 'super_admin', 'signup creates super admin'); const A = r.accessToken;
+  ok(r.s === 201 && r.user.role === 'super_admin', 'signup creates super admin'); const A = r.accessToken; examAdminToken = A;
   r = await call('POST', '/auth/admin/signup', { body: { fullName: 'X Y', email: 'x@test.edu', username: 'xyz', password: 'password123' } }); ok(r.s === 403, 'second signup blocked');
   r = await call('POST', '/auth/admin/login', { body: { emailOrUsername: 'nisha', password: 'wrong' } }); ok(r.s === 401, 'bad password 401');
   r = await call('POST', '/auth/admin/login', { body: { emailOrUsername: 'n@test.edu', password: 'password123' } }); ok(r.s === 200 && r.accessToken, 'login by email');
@@ -139,13 +140,19 @@ async function startCandidate(examId, studentId, token = examOperatorToken) {
   r = await call('POST', '/auth/refresh', { jar: examOperatorSession });
   ok(r.s === 200 && r.user.role === 'exam_operator', 'refreshing the restricted session does not restore admin permissions'); examOperatorToken = r.accessToken;
   r = await call('GET', '/exams/available', { token: AT }); ok(r.s === 401, 'student session cannot list or start exams');
-  r = await call('GET', '/exams/room/available', { token: A }); ok(r.s === 403, 'normal admin session cannot use the restricted exam room');
+  r = await call('POST', '/exams/room/available', { token: A, body: { studentId: 'S001' } });
+  ok(r.s === 200, 'dashboard admin can list active exams for the entered student');
   r = await call('GET', '/dashboard/overview', { token: examOperatorToken }); ok(r.s === 403, 'exam-only session cannot access the admin dashboard');
   r = await call('GET', '/exams/control', { token: A }); ok(r.s === 200, 'normal admin can access exam control');
   r = await call('GET', '/exams/control', { token: examOperatorToken }); ok(r.s === 403, 'exam-only session cannot access admin exam control');
-  r = await call('GET', '/exams/room/available', { token: examOperatorToken });
-  ok(r.s === 200 && r.exams.some((exam) => exam.id === obj.id && exam.class === 'SS2' && exam.subject === 'Mathematics' && exam.type === 'OBJ'), 'exam room lists currently available exams with class, subject and type');
-  r = await call('GET', '/exams/room/available', { token: BT }); ok(r.s === 403, 'student login cannot access the restricted exam room');
+  r = await call('POST', '/exams/room/available', { token: A, body: { studentId: 'S001' } });
+  ok(r.s === 200 && r.exams.some((exam) => exam.id === obj.id && exam.class === 'SS2' && exam.subject === 'Mathematics' && exam.type === 'OBJ'), 'exam room lists active exams offered to the entered student');
+  ok(r.exams.some((exam) => exam.id === music.exam.id), 'student sees their registered optional-subject exam');
+  r = await call('POST', '/exams/room/available', { token: A, body: { studentId: 'S002' } });
+  ok(r.s === 200 && !r.exams.some((exam) => exam.id === music.exam.id), 'student does not see another student’s optional-subject exam');
+  r = await call('POST', '/exams/room/available', { token: A, body: { studentId: 'S999' } }); ok(r.s === 400, 'room rejects an unknown student ID');
+  r = await call('POST', '/exams/room/available', { token: examOperatorToken, body: { studentId: 'S001' } }); ok(r.s === 403, 'restricted exam session cannot access the admin exam room');
+  r = await call('POST', '/exams/room/available', { token: BT, body: { studentId: 'S001' } }); ok(r.s === 403, 'student login cannot access the admin exam room');
   r = await mk('Dee', 'S004', caId('SS2 B')); ok(r.s === 201, 'create student in another arm of the same class');
   r = await call('POST', '/auth/student/login', { body: { admissionNumber: 'S004', password: 'Okafor' } }); const DT = r.accessToken;
   r = await startCandidate(armAssignedEnglishObj.exam.id, 'S004');
@@ -158,13 +165,15 @@ async function startCandidate(examId, studentId, token = examOperatorToken) {
   r = await startCandidate(obj.id, 'S999'); ok(r.s === 400, 'unknown student ID is rejected');
   r = await startCandidate(music.exam.id, 'S002'); ok(r.s === 403, 'student must be enrolled in an optional subject');
   r = await call('GET', `/exams/${obj.id}`, { token: AT }); ok(r.s === 401, 'student login cannot open the exam paper');
-  const objRoom = await openExam(obj.id);
+  const objRoom = await openExam(obj.id, 'S001');
   ok(objRoom.s === 200 && objRoom.examMode.active && objRoom.exam.instructions !== undefined, 'opening an exam activates exam mode and returns instructions with a bound access token');
-  r = await call('POST', `/exams/${th.exam.id}/start`, { token: objRoom.examAccessToken, body: { studentId: 'S001' } });
+  ok(jwt.decode(objRoom.examAccessToken)?.studentUid, 'exam-session token retains the selected student UID');
+  r = await call('POST', `/exams/${th.exam.id}/start`, { token: objRoom.examAccessToken, body: {} });
   ok(r.s === 403, 'an open-exam token cannot start a different exam');
-  r = await call('POST', `/exams/${obj.id}/start`, { token: objRoom.examAccessToken, body: { studentId: 's001' } });
-  ok(r.s === 200 && r.attempt.remainingSeconds > 1700 && r.candidateAccessToken, 'student ID starts an attempt and receives an attempt-bound token'); const att = r.attempt; const ATX = r.candidateAccessToken;
-  r = await call('POST', `/exams/${obj.id}/start`, { token: objRoom.examAccessToken, body: { studentId: 'S001' } }); ok(r.s === 200 && r.attempt.id === att.id, 'starting again resumes the same attempt');
+  r = await call('POST', `/exams/${obj.id}/start`, { token: objRoom.examAccessToken, body: {} });
+  ok(r.s === 200 && r.attempt.studentId === 'S001' && r.attempt.remainingSeconds > 1700 && r.candidateAccessToken, 'the selected student starts without re-entering their ID and receives an attempt-bound token'); const att = r.attempt; const ATX = r.candidateAccessToken;
+  r = await call('POST', `/exams/${obj.id}/start`, { token: objRoom.examAccessToken, body: {} }); ok(r.s === 200 && r.attempt.id === att.id, 'starting again resumes the same attempt');
+  r = await call('POST', `/exams/${obj.id}/start`, { token: objRoom.examAccessToken, body: { studentId: 'S002' } }); ok(r.s === 422, 'attempt start rejects a replacement student ID');
   r = await call('GET', `/exams/${obj.id}`, { token: ATX }); ok(r.exam.questions.length === 3 && !JSON.stringify(r).includes('correct'), 'paper has 3 questions and no answers');
   const qs = r.exam.questions;
   const right = { 'What is 2+2?': 'B', 'Capital of France?': 'A', 'Largest planet?': 'B' };
@@ -399,8 +408,8 @@ async function startCandidate(examId, studentId, token = examOperatorToken) {
   r = await call('POST', '/auth/logout', { jar: gj }); ok(r.s === 200, '…she closes the tab / logs out by mistake');
   r = await call('GET', `/exams/${obj.id}`, { token: GCT }); ok(r.s === 200, 'student result-session logout does not end the separate restricted exam attempt');
   r = await call('POST', '/auth/student/login', { body: { admissionNumber: 'S666', password: 'okafor' } }); GT = r.accessToken; ok(r.s === 200, 'she logs in again');
-  const gOpen = await openExam(obj.id);
-  r = await call('POST', `/exams/${obj.id}/start`, { token: gOpen.examAccessToken, body: { studentId: 'S666' } });
+  const gOpen = await openExam(obj.id, 'S666');
+  r = await call('POST', `/exams/${obj.id}/start`, { token: gOpen.examAccessToken, body: {} });
   ok(r.s === 200 && r.attempt.id === g1.id, 'opening the exam again resumes the same attempt (no new one)'); GCT = r.candidateAccessToken;
   ok(r.attempt.answers[gq[0].id] === 'B' && r.attempt.answers[gq[1].id] === 'A', 'her saved answers are still there');
   ok(r.attempt.remainingSeconds < g1.remainingSeconds && r.attempt.remainingSeconds > g1.remainingSeconds - 60, 'the clock kept running while she was away (server time) — not reset, not paused');

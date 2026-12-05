@@ -7,12 +7,13 @@ const AUDIENCE = 'cbt-app';
 const ALG = 'HS256';
 
 // ---- access token: short-lived, kept in memory by the browser ----
-const signAccessToken = ({ sub, type, role, fid, scope, examId, attemptId, expiresIn = env.ACCESS_TOKEN_TTL }) =>
+const signAccessToken = ({ sub, type, role, fid, scope, examId, attemptId, studentUid, expiresIn = env.ACCESS_TOKEN_TTL }) =>
   jwt.sign({
     type, role, fid,
     ...(scope ? { scope } : {}),
     ...(examId ? { examId } : {}),
     ...(attemptId ? { attemptId } : {}),
+    ...(studentUid ? { studentUid } : {}),
   }, env.ACCESS_TOKEN_SECRET, {
     algorithm: ALG, expiresIn, subject: sub, issuer: ISSUER, audience: AUDIENCE,
   });

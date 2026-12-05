@@ -11,7 +11,7 @@ const examService = require('../services/exam.service');
 const EXAM_OPERATOR_SCOPE = 'exam_operator';
 const EXAM_OPERATOR_PATHS = [
   ['GET', /^\/api\/auth\/me$/],
-  ['GET', /^\/api\/exams\/room\/available$/],
+  ['POST', /^\/api\/exams\/room\/available$/],
   ['POST', /^\/api\/exams\/room\/open$/],
 ];
 
@@ -101,6 +101,7 @@ const asExamOperator = [authenticate, (req, res, next) => (
 
 const asExamSession = async (req, res, next) => {
   const payload = await authenticateBoundExamToken(req, 'exam_session');
+  if (!payload.studentUid) throw unauthorized('This exam session has no selected student.');
   if (req.params.id && req.params.id.toLowerCase() !== String(payload.examId).toLowerCase()) {
     throw forbidden('This exam session is for a different exam.');
   }

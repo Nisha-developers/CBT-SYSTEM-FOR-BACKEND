@@ -7,21 +7,46 @@ const examModeService = require('./examMode.service');
 const heartbeatService = require('./attemptHeartbeat.service');
 
 const { signAccessToken } = require('../utils/jwt');
-const { badRequest, conflict } = require('../utils/errors');
+const { badRequest, conflict, forbidden } = require('../utils/errors');
 const { ANSWER_GRACE_MS } = require('../constants');
 
 const EXAM_SESSION_TTL = '30m';
 
-async function available() {
-  const exams = await examService.list({ term: 'current' });
-  return exams.filter((exam) => exam.status === 'Active');
+async function findRoomStudent(rawStudentId) {
+  const studentId = String(rawStudentId || '').trim();
+  const student = await studentModel.findForLogin(studentId);
+  if (!student && (await studentModel.hasOldStudentId(studentId))) {
+    throw badRequest('This Student ID has changed because a new session has started. Ask your school for your new Student ID.');
+  }
+  if (!student) throw badRequest('That Student ID is invalid or is not eligible for this exam.');
+  if (student.status === 'graduated') throw badRequest('Graduated students cannot sit examinations.');
+  if (student.status !== 'active') throw badRequest('This student is not currently eligible for examinations.');
+  return student;
 }
 
-async function open(rawExamId, operator) {
+async function availableForStudent(studentId) {
+  const student = await findRoomStudent(studentId);
+  const exams = await attemptService.available({ id: student.id });
+  return {
+    student: {
+      studentId: student.student_id,
+      name: `${student.first_name} ${student.last_name}`,
+    },
+    exams: exams.filter((exam) => exam.status === 'Active'),
+  };
+}
+
+async function open(rawExamId, operator, studentId) {
   const { t, row } = await examService.loadRow(rawExamId);
   if (examService.computeStatus(row) !== 'Active') {
     throw conflict('This exam is not currently open.');
   }
+
+  const student = await findRoomStudent(studentId);
+  const eligibleExams = await attemptService.available({ id: student.id });
+  const eligibleExam = eligibleExams.find((exam) => exam.id === rawExamId);
+  if (!eligibleExam) throw forbidden('This exam is not available to this student.');
+  if (eligibleExam.status !== 'Active') throw conflict('This exam is not currently open for this student.');
 
   const exam = examService.shape(row);
   const examAccessToken = signAccessToken({
@@ -30,6 +55,7 @@ async function open(rawExamId, operator) {
     role: 'exam_operator',
     fid: operator.familyId,
     examId: exam.id,
+    studentUid: student.uid,
     expiresIn: EXAM_SESSION_TTL,
   });
   return {
@@ -46,16 +72,12 @@ async function session(examId) {
   }
   return { exam: examService.shape(row) };
 }
-async function startStudent({ examId, studentId }, examSession) {
-    const student = await studentModel.findForLogin(studentId.trim());
-  if (!student && (await studentModel.hasOldStudentId(studentId))) {
-    throw badRequest('This Student ID has changed because a new session has started. Ask your school for your new Student ID.');
-  }
-  if (!student) throw badRequest('That Student ID is invalid or is not eligible for this exam.');
-  if (student.status === 'graduated') throw badRequest('Graduated students cannot sit examinations.');
+async function startStudent({ examId }, examSession) {
+  const student = await studentModel.findByUid(examSession.studentUid);
+  if (!student) throw badRequest('That student is no longer available for this exam.');
+  if (student.status !== 'active') throw badRequest('This student is not currently eligible for examinations.');
 
-  // start() creates the attempt, or resumes it (paused time is restored) and
-  // hands it to this operator session when it was started on another computer.
+  // The signed exam-session token binds the student after their ID is verified.
   const result = await attemptService.start(
     examId,
     { studentId: student.student_id },
@@ -187,4 +209,4 @@ async function resumeCandidate(attemptUid, user, candidate) {
   });
   return { resumed: true, remainingSeconds: out.remainingSeconds, candidateAccessToken };
 }
-module.exports = { available, open, session, startStudent, restoreStudent, resumeCandidate };
+module.exports = { availableForStudent, open, session, startStudent, restoreStudent, resumeCandidate };
