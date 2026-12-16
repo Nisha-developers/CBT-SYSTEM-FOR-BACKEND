@@ -2,6 +2,7 @@ require('dotenv').config();
 const { z } = require('zod');
 
 const csv = (v) => String(v).split(',').map((s) => s.trim()).filter(Boolean);
+const origins = (v) => csv(v).map((origin) => origin.replace(/\/+$/, ''));
 const bool = (v) => String(v).toLowerCase() === 'true';
 
 const schema = z.object({
@@ -20,7 +21,7 @@ const schema = z.object({
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(7),
   BCRYPT_ROUNDS: z.coerce.number().int().min(10).max(14).default(12),
 
-  CLIENT_ORIGIN: z.string().default('http://localhost:5173').transform(csv),
+  CLIENT_ORIGIN: z.string().default('http://localhost:5173').transform(origins),
   COOKIE_SAMESITE: z.enum(['strict', 'lax', 'none']).default('strict'),
   COOKIE_SECURE: z.string().optional(),
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
